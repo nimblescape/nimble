@@ -99,15 +99,23 @@ func NewCmdUpgrade() *cobra.Command {
 
 // upgrade brings nimble up to date through the channel that installed it.
 func upgrade() error {
+	var err error
 	switch channel() {
 	case "brew":
-		return nimble.Run("brew", "upgrade", "nimble")
+		err = nimble.Run("brew", "upgrade", "nimble")
 	case "apt":
-		return nimble.AsRoot(nimble.Cmd{Name: "apt-get", Args: []string{"install", "--only-upgrade", "-y", "nimble"}})
+		err = nimble.AsRoot(nimble.Cmd{Name: "apt-get", Args: []string{"install", "--only-upgrade", "-y", "nimble"}})
 	case "source":
-		return setup.SelfBuild()
+		err = setup.SelfBuild()
+	default:
+		err = installRelease()
 	}
-	return installRelease()
+	if err == nil && setup.Darwin() { // nimble agent goes on with the new nimble
+		if aerr := setup.AgentService(true); aerr != nil {
+			nimble.Warn("nimble agent: " + aerr.Error())
+		}
+	}
+	return err
 }
 
 // AutoUpgrade is the nimble part of nimble update: a released nimble moves to a newer

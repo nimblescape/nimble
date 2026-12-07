@@ -100,6 +100,12 @@ func Apply(o Options) error {
 		return err
 	}
 	hostGitconfig()
+	// the programs of the sealed tokens (their labels): git's credential helper; on a host,
+	// gh's login in clear text goes once a sealed token stands in for it
+	if err := GitHelpers(); err != nil {
+		nimble.Warn("git credential helper: " + err.Error())
+	}
+	clearPlainGhLogin(tokens())
 	if err := LoginShell(r.Shell); err != nil {
 		return err
 	}
@@ -124,10 +130,25 @@ func Apply(o Options) error {
 	if Darwin() {
 		itermSettings()
 	}
+	before := binStamp()
 	if err := SelfBuild(); err != nil { // a development checkout (NIMBLE_SRC); otherwise nothing
 		return err
 	}
+	if Darwin() { // last: it runs the nimble just built
+		if err := AgentService(binStamp() != before); err != nil {
+			nimble.Warn("nimble agent: " + err.Error())
+		}
+	}
 	return toolErr
+}
+
+// binStamp tells two versions of ~/.local/bin/nimble apart (a rebuild replaces the file).
+func binStamp() string {
+	fi, err := os.Stat(filepath.Join(nimble.Home(), ".local", "bin", "nimble"))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
 }
 
 // backup moves ~/<rel> into this run's backup folder.
@@ -155,21 +176,26 @@ func stubBody(name string) []string {
 	home := `export NIMBLE_HOME="` + nimble.HomeRel(nimble.Repo()) + `"`
 	// last, after your shell files (see aliasesScript)
 	aliases := `[ -r "$NIMBLE_HOME/cache/` + AliasesFile + `" ] && . "$NIMBLE_HOME/cache/` + AliasesFile + `"   # nimble alias, <host> alone: ssh <host>`
+	// a Mac: nimble agent stands in front of macOS's ssh agent (see AgentService)
+	var agent []string
+	if Darwin() {
+		agent = []string{agentEnv()}
+	}
 	switch name {
 	case ".zshenv":
-		return []string{home,
+		return append([]string{home,
 			"skip_global_compinit=1                      # nimble runs compinit itself",
 			"[[ -o interactive ]] || setopt no_nomatch   # commands over ssh: unmatched wildcards like bash",
-			`. "$NIMBLE_HOME/shell/env.sh"`}
+			`. "$NIMBLE_HOME/shell/env.sh"`}, agent...)
 	case ".zprofile":
 		return []string{`. "$NIMBLE_HOME/shell/env.sh"   # again, after macOS path_helper reordered PATH`}
 	case ".zshrc":
 		return []string{`source "$NIMBLE_HOME/shell/zshrc"`, aliases}
 	case ".bashrc":
-		return []string{home, `. "$NIMBLE_HOME/shell/bashrc"`, aliases}
+		return append(append([]string{home}, agent...), `. "$NIMBLE_HOME/shell/bashrc"`, aliases)
 	case ".profile":
-		return []string{home, `. "$NIMBLE_HOME/shell/env.sh"`,
-			`[ -n "$BASH_VERSION" ] && [ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"`}
+		return append(append([]string{home, `. "$NIMBLE_HOME/shell/env.sh"`}, agent...),
+			`[ -n "$BASH_VERSION" ] && [ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"`)
 	}
 	return nil
 }

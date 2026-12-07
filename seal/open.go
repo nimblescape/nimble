@@ -34,12 +34,17 @@ var localOpeners = func() []opener {
 // agent at SSH_AUTH_SOCK (a nimble agent, also one forwarded over ssh). The key may ask for
 // Touch ID or a PIN. Without a reachable key it returns an error that wraps ErrNoKey.
 func (t *Token) Open() ([]byte, error) {
-	openers := localOpeners()
+	var openers []opener
 	if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
+		// first: nimble agent keeps the grants, so the token opens again without Touch ID
 		openers = append(openers, &agentOpener{socket: sock})
 	}
-	return t.open(openers)
+	return t.open(append(openers, localOpeners()...))
 }
+
+// errRefused marks an answer of a nimble agent that tried the key and failed (Touch ID
+// cancelled, say): the key isn't tried again here, which would only ask a second time.
+var errRefused = errors.New("refused")
 
 func (t *Token) open(openers []opener) ([]byte, error) {
 	if !t.Sealed() {
@@ -47,13 +52,17 @@ func (t *Token) open(openers []opener) ([]byte, error) {
 	}
 	var errs []error
 	prompt := "open the sealed token " + t.Name
+	refused := map[string]bool{} // recipients an agent tried and failed with
 	for _, o := range openers {
 		for _, s := range t.stanzas {
-			if !o.has(s.Recipient) {
+			if refused[string(s.Recipient.Public)] || !o.has(s.Recipient) {
 				continue
 			}
 			kek, err := o.kek(s.Recipient, s.Ephemeral, prompt)
 			if err != nil {
+				if errors.Is(err, errRefused) {
+					refused[string(s.Recipient.Public)] = true
+				}
 				errs = append(errs, fmt.Errorf("%s through %s: %w", s.Name, o.name(), err))
 				continue
 			}

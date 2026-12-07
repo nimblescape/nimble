@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"gopkg.in/yaml.v3"
@@ -28,6 +29,29 @@ type Config struct {
 	DefaultTemplate string  `yaml:"defaultTemplate"`
 	Domains         Domains `yaml:"domains"`
 	Links           []Link  `yaml:"links"`
+	// TokenGrant: how long a sealed token opens again without Touch ID after one confirmed
+	// use (nimble agent): a Go duration such as 15m; 0 asks every time. Each use extends it
+	// by another slice; locking the screen or sleep ends it. Default DefaultTokenGrant.
+	TokenGrant string `yaml:"tokenGrant,omitempty"`
+}
+
+// DefaultTokenGrant is the grant without tokenGrant in nimble.yaml.
+const DefaultTokenGrant = 15 * time.Minute
+
+// MaxTokenGrant bounds tokenGrant: a grant is for a working session, not for days.
+const MaxTokenGrant = 12 * time.Hour
+
+// Grant is the token grant of nimble.yaml (DefaultTokenGrant when it sets none or a bad one:
+// Validate reports that).
+func (c *Config) Grant() time.Duration {
+	if c.TokenGrant == "" {
+		return DefaultTokenGrant
+	}
+	d, err := time.ParseDuration(c.TokenGrant)
+	if err != nil || d < 0 || d > MaxTokenGrant {
+		return DefaultTokenGrant
+	}
+	return d
 }
 
 // Domain is an administration domain: who runs the machines, and the label of its
@@ -376,6 +400,11 @@ func Validate(tools []string) []error {
 	c, err := Load()
 	if err != nil {
 		return []error{err}
+	}
+	if c.TokenGrant != "" {
+		if d, err := time.ParseDuration(c.TokenGrant); err != nil || d < 0 || d > MaxTokenGrant {
+			bad("nimble.yaml: tokenGrant %q (a duration such as 15m, 0 for every use, at most %s)", c.TokenGrant, MaxTokenGrant)
+		}
 	}
 	if len(c.Domains) == 0 {
 		bad("nimble.yaml: no domains")

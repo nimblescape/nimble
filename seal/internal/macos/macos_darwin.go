@@ -414,3 +414,32 @@ func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
 
 // Supported reports whether this build can reach the tokens of macOS.
 const Supported = true
+
+var (
+	sessionOnce    sync.Once
+	sessionCurrent uintptr // CGSessionCopyCurrentDictionary of CoreGraphics
+)
+
+// ScreenLocked reports whether the screen of this user's login session is locked. known is
+// false where macOS doesn't tell: no login window session (ssh only) or no CoreGraphics.
+func ScreenLocked() (locked, known bool) {
+	if load() != nil {
+		return false, false
+	}
+	sessionOnce.Do(func() {
+		if cg := dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"); cg != 0 {
+			sessionCurrent = dlsym(cg, "CGSessionCopyCurrentDictionary")
+		}
+	})
+	if sessionCurrent == 0 {
+		return false, false
+	}
+	d := call(sessionCurrent)
+	if d == 0 {
+		return false, false
+	}
+	defer release(d)
+	key := cfString("CGSSessionScreenIsLocked") // present, and true, while the screen is locked
+	defer release(key)
+	return call(fn.CFDictionaryGetValue, d, key) == k.CFBooleanTrue, true
+}

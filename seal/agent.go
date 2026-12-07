@@ -176,9 +176,9 @@ func (o *agentOpener) kek(r Recipient, eph []byte, prompt string) ([]byte, error
 		return append([]byte(nil), kek...), nil
 	case agentExtensionFailure:
 		if msg := rd.string(); rd.err == nil && len(msg) > 0 {
-			return nil, fmt.Errorf("the agent refused: %s", msg)
+			return nil, fmt.Errorf("the agent %w: %s", errRefused, msg)
 		}
-		return nil, errors.New("the agent refused")
+		return nil, fmt.Errorf("the agent %w", errRefused)
 	default:
 		return nil, errors.New("the agent doesn't open sealed tokens (not a nimble agent)")
 	}
@@ -194,6 +194,9 @@ type AgentOptions struct {
 	FIDO2 bool
 	// Log receives one line per sealed-token request.
 	Log func(string)
+	// Grants, if set, answer a request again without Touch ID while its grant lasts (see
+	// Grants); nil asks every time.
+	Grants *Grants
 }
 
 // ServeAgent answers the requests of one client connection of an ssh agent socket until the
@@ -298,14 +301,21 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, logf func(string, ...any)) []b
 	if kind == KindFIDO2 && !opt.FIDO2 {
 		return fail("this agent doesn't use YubiKeys")
 	}
-	logf("request: %s (Touch ID or YubiKey)", prompt)
-	kek, err := localKEK(r, append([]byte(nil), eph...), prompt+" (requested through the agent)")
-	if err != nil {
-		logf("refused: %v", err)
-		return fail(err.Error())
+	key := grantKey(kind, public, handle, eph)
+	kek := opt.Grants.get(key)
+	if kek != nil {
+		logf("answered within the grant: %s", prompt)
+	} else {
+		logf("request: %s (Touch ID or YubiKey)", prompt)
+		var err error
+		if kek, err = localKEK(r, append([]byte(nil), eph...), prompt+" (requested through the agent)"); err != nil {
+			logf("refused: %v", err)
+			return fail(err.Error())
+		}
+		opt.Grants.put(key, kek)
+		logf("answered: %s", prompt)
 	}
 	defer clear(kek)
-	logf("answered: %s", prompt)
 	var b bytes.Buffer
 	b.WriteByte(agentSuccess)
 	putString(&b, kek)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
@@ -38,6 +39,13 @@ func NewCmdAgent() *cobra.Command {
 			github.com/nimblescape/nimble/seal ask the forwarded agent when no key of the host
 			opens the token. The agent shows each request here; Touch ID confirms each one. A
 			forwarded agent reaches only the processes of that ssh login, while it lasts.
+
+			After one confirmed use, the same token opens again without Touch ID for
+			tokenGrant of nimble.yaml (default 15m; 0 asks every time), and every use extends
+			that by another slice. Locking the screen or sleep ends every grant.
+
+			On a Mac workstation nimble apply runs it as a launchd agent
+			(com.nimblescape.nimble.agent) and points SSH_AUTH_SOCK at it in every shell.
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -77,14 +85,27 @@ func NewCmdAgent() *cobra.Command {
 			defer os.Remove(socket)
 
 			log := func(s string) { fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), s) }
-			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log}
+			// a token opens again without Touch ID for tokenGrant of nimble.yaml, read anew for
+			// every grant; locking the screen or sleep ends the grants
+			grants := &seal.Grants{Slice: func() time.Duration {
+				if c, err := config.Load(); err == nil {
+					return c.Grant()
+				}
+				return config.DefaultTokenGrant
+			}}
+			stop := make(chan struct{})
+			defer close(stop)
+			go grants.Watch(stop, 2*time.Second, log)
+			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log, Grants: grants}
 			nimble.Say("nimble agent at " + nimble.Tilde(socket))
 			if upstream != "" {
 				nimble.Step("ssh requests go to " + nimble.Tilde(upstream))
 			} else {
 				nimble.Warn("SSH_AUTH_SOCK is not set: the agent opens tokens, but answers no ssh request")
 			}
-			nimble.Step("use it: export SSH_AUTH_SOCK=" + nimble.Tilde(socket) + " — Ctrl+C ends it")
+			if nimble.Interactive() { // not under launchd
+				nimble.Step("use it: export SSH_AUTH_SOCK=" + nimble.Tilde(socket) + " — Ctrl+C ends it")
+			}
 			for {
 				c, err := l.Accept()
 				if err != nil {

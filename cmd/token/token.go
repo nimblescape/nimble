@@ -42,7 +42,8 @@ func NewCmdToken() *cobra.Command {
 			nimble token print cherry | pbcopy
 		`),
 	}
-	cmd.AddCommand(newList(), newAdd(), newSeal(), newPrint(), newRun(), newReseal(), newRemove(), newKey())
+	cmd.AddCommand(newList(), newAdd(), newSeal(), newPrint(), newRun(), newReseal(), newRemove(), newKey(),
+		newSetup(), newGitCredential())
 	return cmd
 }
 

@@ -2,6 +2,7 @@ package apply
 
 import (
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cmd/token"
 	"github.com/nimblescape/nimble/pkg/setup"
 	"github.com/spf13/cobra"
 )
@@ -18,7 +19,12 @@ func NewCmdApply() *cobra.Command {
 			init and update run it; safe to re-run.
 		`),
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error { return setup.Apply(o) },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := setup.Apply(o); err != nil {
+				return err
+			}
+			return token.Setup() // a Mac: the agent, its sealing key, gh's login sealed (asks first)
+		},
 	}
 	cmd.Flags().BoolVar(&o.NoTools, "no-tools", false, "only configs, no tools")
 	cmd.Flags().BoolVar(&o.Upgrade, "upgrade", false, "also update the tools that stay current (nimble update does)")

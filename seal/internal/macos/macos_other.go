@@ -23,3 +23,6 @@ func ECDH(hash, peer []byte, prompt string) ([]byte, error) { return nil, errNot
 
 // Supported reports whether this build can reach the tokens of macOS.
 const Supported = false
+
+// ScreenLocked doesn't know: the lock screen is asked of macOS only.
+func ScreenLocked() (locked, known bool) { return false, false }

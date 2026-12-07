@@ -73,6 +73,7 @@ links:                      # files linked into $HOME on every machine
   - from: git/ignore        # relative to the repo
     to: .config/git/ignore  # relative to $HOME
     os: macos               # optional: macos | debian
+tokenGrant: 15m             # optional: how long a sealed token opens again without Touch ID (see Tokens)
 ```
 
 An **administration domain** decides which keys a host trusts (see [Keys and domains](#keys-and-domains)). There must be at least one, and each needs a label.
@@ -521,9 +522,11 @@ Sealing needs only the public keys, so a token is sealed for every registered ke
 
 A sealed token opens with the first of these that reaches one of its recipients:
 
-1. the Secure Enclave of this Mac: a token key with the recipient's public key hash runs the key agreement (Touch ID);
-2. a plugged-in YubiKey: the hmac-secret gives the private key back (PIN and touch);
-3. the agent at `SSH_AUTH_SOCK`: a `nimble agent`, also one forwarded over ssh (see below).
+1. the agent at `SSH_AUTH_SOCK`: a `nimble agent` — on the Mac the one launchd runs, on a host the one forwarded over ssh (see below). It comes first because it keeps the grants: within one, the token opens without Touch ID;
+2. the Secure Enclave of this Mac: a token key with the recipient's public key hash runs the key agreement (Touch ID);
+3. a plugged-in YubiKey: the hmac-secret gives the private key back (PIN and touch).
+
+A key that the agent tried and failed with (Touch ID cancelled) isn't tried again here: that would only ask a second time.
 
 nimble reaches the Secure Enclave through the Security framework of macOS, without cgo: it imports `dlopen` and `dlsym` from libSystem and calls every other function through the libc call path of the Go runtime, as `golang.org/x/sys/unix` does. A token in clear text opens only when no other user can read its file. nimble never writes one into the config repo, and refuses one it finds there.
 
@@ -534,8 +537,29 @@ nimble reaches the Secure Enclave through the Security framework of macOS, witho
 - **`nimble token print <name|path>`** writes the secret to stdout (a line break only on a terminal). **`nimble token run <name|path>=<VARIABLE>… -- <command>`** puts the secrets into environment variables and runs the command in place of nimble.
 - **`nimble token reseal [name|path|folder…]`** opens each sealed token and seals it again for the keys registered now: after a new Mac's `token key enclave`, or a `token key remove`. Without arguments it takes every token whose keys differ.
 - **`nimble token list [folder…]`** shows the tokens, their labels, their recipients and which of those this machine reaches. **`nimble token remove`** deletes one.
+- **`nimble token setup`** does on a Mac what `nimble apply` does for tokens there (see [Set up by nimble](#set-up-by-nimble)).
 
 Every command takes a name (`~/.config/nimble/tokens` first, then `tokens/`) or a path.
+
+### Set up by nimble
+
+Nothing of this is run by hand: `nimble apply` (and `nimble update`) set it up on the Mac workstation and on every host.
+
+**On a Mac:**
+
+- **The agent.** A launchd agent of the user, `com.nimblescape.nimble.agent` (`~/Library/LaunchAgents/com.nimblescape.nimble.agent.plist`), runs `nimble agent`: at login, again when it ends, and anew after `nimble upgrade` or a rebuild from `NIMBLE_SRC`. It stands in front of macOS's own ssh agent, the `SSH_AUTH_SOCK` launchd gives it. Its log is `~/.nimble/cache/agent/agent.log`.
+- **The shells.** The managed `~/.zshenv`, `~/.bashrc` and `~/.profile` set `SSH_AUTH_SOCK` to the agent's socket while it is there. So every ssh — `ssh swan`, `nimble update swan` — uses it and forwards it to the managed hosts.
+- **The sealing key.** If no registered sealing key is in this Mac's Secure Enclave, apply offers to create it (`token key enclave`, one Touch ID) — on a terminal; without one, apply says to run `nimble token setup`.
+- **gh's login.** When gh is logged in and no sealed token stands in for it, apply offers once to seal its token as `tokens/gh.yaml` (labels `host=github.com command=gh env=GH_TOKEN git=github.com+gist.github.com user=<login>`). It opens the sealed token once to check it (Touch ID), commits it, and only then runs `gh auth logout`. `nimble push` takes it to the other machines.
+
+**Grants.** After one use confirmed with Touch ID (or a YubiKey), the agent keeps that token's key-wrapping key in memory — never on disk — for `tokenGrant` of `nimble.yaml` (default `15m`; `0` asks every time; at most `12h`). Every later use of the token extends the grant by another slice, so a token in steady use asks once. A grant is per token: one Touch ID never opens another token. Locking the screen ends every grant (checked every two seconds), and so do sleep and hibernation (the monotonic clock stops while the Mac sleeps, the wall clock doesn't). The next use asks for Touch ID again. The agent reads `tokenGrant` anew for every grant, so a change needs no restart.
+
+**Programs, from the token's labels** — on the Mac and on every host:
+
+- `command` and `env`: a shell function in the alias file runs the command with the token in the variable, `gh() { command nimble token run gh=GH_TOKEN -- gh "$@"; }`. The secret lives in that one process's environment, not in the shell's.
+- `git`: hosts joined by `+` (a label has no commas). For each, `~/.gitconfig` gets a credential helper that is the only one for that host: `nimble token git-credential <name>`, which answers git with the token (and the label `user` as the name). It goes again when the token goes.
+
+**On a host:** its snapshot brings the sealed tokens, so apply sets the same functions and git helpers up there; the tokens open through the agent forwarded from the Mac, with Touch ID on the Mac — within the grant, not even that. Once a sealed token stands in for gh (label `command=gh`), apply logs gh out on the host: its login was a token in clear text in `~/.config/gh/hosts.yml`. A host that isn't reached through the agent (no ssh login from the Mac) opens nothing: the functions then say that no key reaches the token.
 
 ### nimble agent
 
@@ -544,7 +568,7 @@ Every command takes a name (`~/.config/nimble/tokens` first, then `tokens/`) or 
 - `seal-keys@nimblescape.com` lists the keys it opens tokens with: the token keys of this Mac that run a key agreement, and `fido2` when it runs in a terminal and a YubiKey is plugged in.
 - `seal-kek@nimblescape.com` runs the key agreement for one recipient stanza, after Touch ID (or the YubiKey's PIN and touch), and returns only the key-wrapping key of that stanza.
 
-It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). With `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock`, ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). A program on a host then opens a token sealed for this Mac — the host has the sealed tokens of `tokens/` in its snapshot, so `nimble token print gh` finds one by name there: the private key stays on the Mac, the secret is never written to a file on the host, and each request shows in the agent's terminal and asks for Touch ID. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
+It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). On a Mac launchd runs it and the shells point `SSH_AUTH_SOCK` at it (see [Set up by nimble](#set-up-by-nimble)); by hand, `nimble agent` in a terminal and `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock` do the same. ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). It keeps the grants. A program on a host then opens a token sealed for this Mac — the host has the sealed tokens of `tokens/` in its snapshot, so `nimble token print gh` finds one by name there: the private key stays on the Mac, the secret is never written to a file on the host, and each request shows in the agent's terminal and asks for Touch ID. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
 
 ### For other programs: the package seal
 
@@ -619,7 +643,9 @@ Both take host names or `all`; they then run on the hosts over SSH.
 | `~/.nimble/cache/host` | hosts | this machine's name in `hosts/` (from `--as`) |
 | `~/.nimble/cache/ssh_config`, the include in `~/.ssh/config` | workstation | ssh config for the hosts |
 | `~/.nimble/cache/ssh_config`, the include in `~/.ssh/config` | hosts with `reach` | ssh entries for the hosts it reaches (no keys) |
-| `~/.nimble/cache/aliases.sh` | all | the `nimble` function, directory aliases, `<host>` alone runs `ssh <host>`; loaded by `~/.zshrc` and `~/.bashrc` |
+| `~/.nimble/cache/aliases.sh` | all | the `nimble` function, directory aliases, `<host>` alone runs `ssh <host>`, the functions of the sealed tokens (`gh`); loaded by `~/.zshrc` and `~/.bashrc` |
+| `~/Library/LaunchAgents/com.nimblescape.nimble.agent.plist`, `~/.nimble/cache/agent/` (socket, log) | Mac | `nimble agent`, run by launchd |
+| `credential.https://<host>.helper` in `~/.gitconfig` | all, with a token's `git` label | git's password from the sealed token |
 | `personal/aliases.yaml` | config repo | directory aliases (`nimble alias`) |
 | `~/.ssh/id_ecdsa_sk_rk_<label>`, `.pub` (during a handover also `.old`, `.old.pub`) | Mac | handles of the Secure Enclave keys |
 | `~/.nimble/cache/handover.yaml` | workstation | key renewals in progress: old key, deadline, hosts updated since |
