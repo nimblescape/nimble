@@ -51,8 +51,8 @@ func (t *Token) open(openers []opener) ([]byte, error) {
 		return t.openClear()
 	}
 	var errs []error
-	prompt := "open nimble's sealed token " + t.Name // the dialog: "ctkcardtoken is trying to open nimble's sealed token gh"
-	refused := map[string]bool{}                     // recipients an agent tried and failed with
+	prompt := "token " + t.Name  // the Touch ID dialog's reason; an agent adds "for <who asks>"
+	refused := map[string]bool{} // recipients an agent tried and failed with
 	for _, o := range openers {
 		for _, s := range t.stanzas {
 			if refused[string(s.Recipient.Public)] || !o.has(s.Recipient) {

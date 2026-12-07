@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -103,9 +102,8 @@ func NewCmdAgent() *cobra.Command {
 				// a key agreement no grant answers runs in a process of its own, which asks for
 				// Touch ID anew; the dialog says what for and for whom
 				KEK: func(r seal.Recipient, eph []byte, prompt, who string) ([]byte, error) {
-					what := strings.TrimSuffix(prompt, " (requested through the agent)") // "open nimble's sealed token gh"
-					reason := what + " for " + who                                       // the Touch ID dialog: "ctkcardtoken is trying to open nimble's sealed token gh for git"
-					if r.Kind == seal.KindFIDO2 {                                        // the YubiKey's PIN is asked on this terminal
+					reason := prompt + " for " + who // the Touch ID dialog: "token gh for git"
+					if r.Kind == seal.KindFIDO2 {    // the YubiKey's PIN is asked on this terminal
 						return seal.LocalKEK(r, eph, reason)
 					}
 					return childKEK(r, eph, reason)

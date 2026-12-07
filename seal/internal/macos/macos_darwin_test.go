@@ -24,7 +24,7 @@ func TestAuthContext(t *testing.T) {
 	}
 	hash := make([]byte, 20)
 	rand.Read(hash) // no key has it: the lookup finds nothing, Touch ID isn't asked
-	if _, err := ECDH(hash, peer.PublicKey().Bytes(), "open nimble's sealed token test for nobody"); !errors.Is(err, ErrNoKey) {
+	if _, err := ECDH(hash, peer.PublicKey().Bytes(), "token test for nobody"); !errors.Is(err, ErrNoKey) {
 		t.Fatalf("a key that isn't here: %v", err)
 	}
 }

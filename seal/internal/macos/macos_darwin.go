@@ -369,9 +369,11 @@ func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
 		pairs = append(pairs, k.UseOperationPrompt, p)
 	}
 	// the Touch ID dialog shows the context's reason (kSecUseOperationPrompt alone doesn't
-	// reach it for a token key); a new context for every key agreement, invalidated after
+	// reach it for a token key); a new context for every key agreement, invalidated after.
+	// macOS words it "ctkcardtoken is trying to <reason>." in bold: an empty line first sets
+	// the reason apart from macOS's own words.
 	if prompt != "" {
-		if ctx, key := authContext(prompt); ctx != 0 {
+		if ctx, key := authContext("\n\n" + prompt); ctx != 0 {
 			defer endContext(ctx)
 			pairs = append(pairs, key, ctx)
 		}

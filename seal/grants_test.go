@@ -160,7 +160,7 @@ func TestAgentHooks(t *testing.T) {
 	if len(asked) != 1 || asked[0] != "swan (ssh)" {
 		t.Errorf("KEK asked by %v", asked)
 	}
-	if !strings.Contains(strings.Join(log, "\n"), "swan (ssh) asks to open nimble's sealed token gh") {
+	if !strings.Contains(strings.Join(log, "\n"), "request: token gh for swan (ssh)") {
 		t.Errorf("log: %v", log)
 	}
 	c, err := net.Dial("unix", sock)

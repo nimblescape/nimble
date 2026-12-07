@@ -332,20 +332,22 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, 
 	key := grantKey(kind, public, handle, eph)
 	kek := opt.Grants.get(key)
 	if kek != nil {
-		logf("answered within the grant: %s asks to %s", who, prompt)
+		logf("answered within the grant: %s for %s", prompt, who)
 	} else {
-		logf("request: %s asks to %s (Touch ID or YubiKey)", who, prompt)
+		logf("request: %s for %s (Touch ID or YubiKey)", prompt, who)
 		run := opt.KEK
 		if run == nil {
-			run = func(r Recipient, eph []byte, prompt, _ string) ([]byte, error) { return localKEK(r, eph, prompt) }
+			run = func(r Recipient, eph []byte, prompt, who string) ([]byte, error) {
+				return localKEK(r, eph, prompt+" for "+who)
+			}
 		}
 		var err error
-		if kek, err = run(r, append([]byte(nil), eph...), prompt+" (requested through the agent)", who); err != nil {
+		if kek, err = run(r, append([]byte(nil), eph...), prompt, who); err != nil {
 			logf("refused: %v", err)
 			return fail(err.Error())
 		}
 		opt.Grants.put(key, kek)
-		logf("answered: %s asks to %s", who, prompt)
+		logf("answered: %s for %s", prompt, who)
 	}
 	defer clear(kek)
 	var b bytes.Buffer
