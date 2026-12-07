@@ -43,7 +43,7 @@ func NewCmdToken() *cobra.Command {
 		`),
 	}
 	cmd.AddCommand(newList(), newAdd(), newSeal(), newPrint(), newRun(), newReseal(), newRemove(), newKey(),
-		newSetup(), newGitCredential())
+		newSetup(), newGitCredential(), newKEK())
 	return cmd
 }
 

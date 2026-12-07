@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,6 +125,53 @@ func TestAgentRefusalNotRetried(t *testing.T) {
 	_, err = tok.open([]opener{&agentOpener{socket: sock}, local})
 	if err == nil || !errors.Is(err, ErrNoKey) || local.calls != 0 {
 		t.Fatalf("after the agent's refusal: err %v, local asked %d times", err, local.calls)
+	}
+}
+
+// The agent names who is asking, runs the key agreement through KEK (nimble: a process of
+// its own), and shows Observe the requests it passes on.
+func TestAgentHooks(t *testing.T) {
+	dir, err := os.MkdirTemp("", "seal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ka, a := newKey(t, "enclave/mac-a")
+	soft := &softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}
+	saved := localOpeners
+	localOpeners = func() []opener { return []opener{soft} } // the agent offers the key; KEK runs it
+	defer func() { localOpeners = saved }()
+
+	var log, observed, asked []string
+	sock := filepath.Join(dir, "agent.sock")
+	serve(t, sock, AgentOptions{Upstream: upstream(t, dir),
+		Log:  func(s string) { log = append(log, s) },
+		Peer: func(net.Conn) string { return "swan (ssh)" },
+		KEK: func(r Recipient, eph []byte, prompt, who string) ([]byte, error) {
+			asked = append(asked, who)
+			return soft.kek(r, eph, prompt)
+		},
+		Observe: func(msg []byte, who string) { observed = append(observed, fmt.Sprintf("%d from %s", msg[0], who)) },
+	})
+	tok, _ := Seal("gh", nil, []byte("gho_x"), []Recipient{a})
+	if got, err := tok.open([]opener{&agentOpener{socket: sock}}); err != nil || string(got) != "gho_x" {
+		t.Fatalf("open: %q %v", got, err)
+	}
+	if len(asked) != 1 || asked[0] != "swan (ssh)" {
+		t.Errorf("KEK asked by %v", asked)
+	}
+	if !strings.Contains(strings.Join(log, "\n"), "swan (ssh) asks to open the sealed token gh") {
+		t.Errorf("log: %v", log)
+	}
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	writeMessage(c, []byte{13, 0, 0, 0, 0}) // a sign request: passed on, observed
+	readMessage(c)
+	if len(observed) != 1 || observed[0] != "13 from swan (ssh)" {
+		t.Errorf("observed: %v", observed)
 	}
 }
 

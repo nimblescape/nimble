@@ -197,6 +197,25 @@ type AgentOptions struct {
 	// Grants, if set, answer a request again without Touch ID while its grant lasts (see
 	// Grants); nil asks every time.
 	Grants *Grants
+	// Peer, if set, names who is on the other end of a client connection (the program, or
+	// the host of a forwarded agent); the name goes into the log and to KEK and Observe.
+	Peer func(net.Conn) string
+	// KEK, if set, runs the key agreement of a request that no grant answers (nimble runs
+	// it in a process of its own: macOS remembers a Touch ID per process). nil: in this
+	// process.
+	KEK func(r Recipient, eph []byte, prompt, who string) ([]byte, error)
+	// Observe, if set, sees each request passed on to the upstream agent (a signature for
+	// an ssh login, sudo on a host) before it goes, with who sent it.
+	Observe func(msg []byte, who string)
+}
+
+// LocalKEK runs the key agreement for a stanza with a key of this machine (Touch ID or a
+// YubiKey): what an agent's KEK runs in a process of its own.
+func LocalKEK(r Recipient, eph []byte, prompt string) ([]byte, error) {
+	if err := checkRecipient(r); err != nil {
+		return nil, err
+	}
+	return localKEK(r, eph, prompt)
 }
 
 // ServeAgent answers the requests of one client connection of an ssh agent socket until the
@@ -216,6 +235,12 @@ func ServeAgent(client net.Conn, opt AgentOptions) error {
 			opt.Log(fmt.Sprintf(format, args...))
 		}
 	}
+	who := "a program here"
+	if opt.Peer != nil {
+		if w := opt.Peer(client); w != "" {
+			who = w
+		}
+	}
 	for {
 		msg, err := readMessage(client)
 		if err != nil {
@@ -233,8 +258,11 @@ func ServeAgent(client net.Conn, opt AgentOptions) error {
 			case ext == AgentKeysExtension:
 				answer = agentKeysAnswer(opt)
 			case ext == AgentKEKExtension:
-				answer = agentKEKAnswer(rd, opt, logf)
+				answer = agentKEKAnswer(rd, opt, who, logf)
 			}
+		}
+		if answer == nil && opt.Observe != nil {
+			opt.Observe(msg, who)
 		}
 		if answer == nil { // not ours: the upstream agent answers
 			if up == nil && opt.Upstream != "" {
@@ -280,7 +308,7 @@ func agentKeysAnswer(opt AgentOptions) []byte {
 	return b.Bytes()
 }
 
-func agentKEKAnswer(rd *reader, opt AgentOptions, logf func(string, ...any)) []byte {
+func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, ...any)) []byte {
 	fail := func(msg string) []byte {
 		var b bytes.Buffer
 		b.WriteByte(agentExtensionFailure)
@@ -304,16 +332,20 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, logf func(string, ...any)) []b
 	key := grantKey(kind, public, handle, eph)
 	kek := opt.Grants.get(key)
 	if kek != nil {
-		logf("answered within the grant: %s", prompt)
+		logf("answered within the grant: %s asks to %s", who, prompt)
 	} else {
-		logf("request: %s (Touch ID or YubiKey)", prompt)
+		logf("request: %s asks to %s (Touch ID or YubiKey)", who, prompt)
+		run := opt.KEK
+		if run == nil {
+			run = func(r Recipient, eph []byte, prompt, _ string) ([]byte, error) { return localKEK(r, eph, prompt) }
+		}
 		var err error
-		if kek, err = localKEK(r, append([]byte(nil), eph...), prompt+" (requested through the agent)"); err != nil {
+		if kek, err = run(r, append([]byte(nil), eph...), prompt+" (requested through the agent)", who); err != nil {
 			logf("refused: %v", err)
 			return fail(err.Error())
 		}
 		opt.Grants.put(key, kek)
-		logf("answered: %s", prompt)
+		logf("answered: %s asks to %s", who, prompt)
 	}
 	defer clear(kek)
 	var b bytes.Buffer

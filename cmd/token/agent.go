@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -96,7 +97,26 @@ func NewCmdAgent() *cobra.Command {
 			stop := make(chan struct{})
 			defer close(stop)
 			go grants.Watch(stop, 2*time.Second, log)
-			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log, Grants: grants}
+			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log, Grants: grants,
+				// who is asking: the program, or the host of an ssh session
+				Peer: func(c net.Conn) string { return describePeer(peerPID(c)) },
+				// a key agreement no grant answers: said first (macOS's dialog names nothing),
+				// then run in a process of its own, which asks for Touch ID anew
+				KEK: func(r seal.Recipient, eph []byte, prompt, who string) ([]byte, error) {
+					notify(who + " asks to " + strings.TrimSuffix(prompt, " (requested through the agent)"))
+					if r.Kind == seal.KindFIDO2 { // the YubiKey's PIN is asked on this terminal
+						return seal.LocalKEK(r, eph, prompt)
+					}
+					return childKEK(r, eph, prompt)
+				},
+				// the ssh logins and the signatures for sudo on a host that go to macOS's agent
+				Observe: func(msg []byte, who string) {
+					if line := signRequest(msg, who); line != "" {
+						log(line)
+						notify(line)
+					}
+				},
+			}
 			nimble.Say("nimble agent at " + nimble.Tilde(socket))
 			if upstream != "" {
 				nimble.Step("ssh requests go to " + nimble.Tilde(upstream))
