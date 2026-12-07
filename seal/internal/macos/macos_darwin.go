@@ -368,6 +368,14 @@ func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
 		defer release(p)
 		pairs = append(pairs, k.UseOperationPrompt, p)
 	}
+	// the Touch ID dialog shows the context's reason (kSecUseOperationPrompt alone doesn't
+	// reach it for a token key); a new context for every key agreement, invalidated after
+	if prompt != "" {
+		if ctx, key := authContext(prompt); ctx != 0 {
+			defer endContext(ctx)
+			pairs = append(pairs, key, ctx)
+		}
+	}
 	query := cfDict(pairs...)
 	defer release(query)
 	var priv uintptr
@@ -414,6 +422,71 @@ func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
 
 // Supported reports whether this build can reach the tokens of macOS.
 const Supported = true
+
+// LocalAuthentication, through the Objective-C runtime (objc_msgSend is a C function too):
+// an LAContext with localizedReason set makes the Touch ID dialog of the key used with it
+// say what for. No callback is involved, so no cgo.
+var (
+	laOnce sync.Once
+	la     struct {
+		msgSend, class                      uintptr // objc_msgSend, the class LAContext
+		new, setReason, invalidate, release uintptr // selectors
+		contextKey                          uintptr // kSecUseAuthenticationContext
+	}
+)
+
+// authContext returns a new LAContext whose localizedReason is reason, and the query key to
+// pass it with; 0 where LocalAuthentication can't be reached. endContext ends it.
+func authContext(reason string) (ctx, key uintptr) {
+	if load() != nil { // CoreFoundation, for the reason's string
+		return 0, 0
+	}
+	laOnce.Do(func() {
+		objc := dlopen("/usr/lib/libobjc.A.dylib")
+		fw := dlopen("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication")
+		sec := dlopen("/System/Library/Frameworks/Security.framework/Security")
+		if objc == 0 || fw == 0 || sec == 0 {
+			return
+		}
+		getClass, selector := dlsym(objc, "objc_getClass"), dlsym(objc, "sel_registerName")
+		if getClass == 0 || selector == 0 {
+			return
+		}
+		cname := func(fn uintptr, s string) uintptr {
+			b := cstring(s)
+			r := call(fn, uintptr(unsafe.Pointer(&b[0])))
+			runtime.KeepAlive(b)
+			return r
+		}
+		if a := dlsym(sec, "kSecUseAuthenticationContext"); a != 0 {
+			la.contextKey = *(*uintptr)(ptr(a))
+		}
+		la.msgSend = dlsym(objc, "objc_msgSend")
+		la.class = cname(getClass, "LAContext")
+		la.new = cname(selector, "new")
+		la.setReason = cname(selector, "setLocalizedReason:")
+		la.invalidate = cname(selector, "invalidate")
+		la.release = cname(selector, "release")
+	})
+	if la.msgSend == 0 || la.class == 0 || la.contextKey == 0 {
+		return 0, 0
+	}
+	ctx = call(la.msgSend, la.class, la.new)
+	if ctx == 0 {
+		return 0, 0
+	}
+	s := cfString(reason) // a CFString is an NSString
+	call(la.msgSend, ctx, la.setReason, s)
+	release(s) // the property keeps its own copy
+	return ctx, la.contextKey
+}
+
+// endContext invalidates an LAContext (no later use of the key reuses its Touch ID) and
+// releases it.
+func endContext(ctx uintptr) {
+	call(la.msgSend, ctx, la.invalidate)
+	call(la.msgSend, ctx, la.release)
+}
 
 var (
 	sessionOnce    sync.Once

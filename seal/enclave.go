@@ -67,7 +67,8 @@ func (o *enclaveOpener) kek(r Recipient, eph []byte, prompt string) ([]byte, err
 	if _, err := ecdh.P256().NewPublicKey(eph); err != nil { // checked here, not only by macOS
 		return nil, err
 	}
-	shared, err := macos.ECDH(r.Handle, eph, "nimble: "+prompt)
+	// macOS shows the prompt as "ctkcardtoken is trying to <prompt>": a verb phrase, no prefix
+	shared, err := macos.ECDH(r.Handle, eph, prompt)
 	if err != nil {
 		return nil, err
 	}

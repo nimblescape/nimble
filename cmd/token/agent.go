@@ -100,20 +100,21 @@ func NewCmdAgent() *cobra.Command {
 			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log, Grants: grants,
 				// who is asking: the program, or the host of an ssh session
 				Peer: func(c net.Conn) string { return describePeer(peerPID(c)) },
-				// a key agreement no grant answers: said first (macOS's dialog names nothing),
-				// then run in a process of its own, which asks for Touch ID anew
+				// a key agreement no grant answers runs in a process of its own, which asks for
+				// Touch ID anew; the dialog says what for and for whom
 				KEK: func(r seal.Recipient, eph []byte, prompt, who string) ([]byte, error) {
-					notify(who + " asks to " + strings.TrimSuffix(prompt, " (requested through the agent)"))
-					if r.Kind == seal.KindFIDO2 { // the YubiKey's PIN is asked on this terminal
-						return seal.LocalKEK(r, eph, prompt)
+					what := strings.TrimSuffix(prompt, " (requested through the agent)") // "open nimble's sealed token gh"
+					reason := what + " for " + who                                       // the Touch ID dialog: "ctkcardtoken is trying to open nimble's sealed token gh for git"
+					if r.Kind == seal.KindFIDO2 {                                        // the YubiKey's PIN is asked on this terminal
+						return seal.LocalKEK(r, eph, reason)
 					}
-					return childKEK(r, eph, prompt)
+					return childKEK(r, eph, reason)
 				},
-				// the ssh logins and the signatures for sudo on a host that go to macOS's agent
+				// the ssh logins and the signatures for sudo on a host that go to macOS's agent,
+				// whose dialog doesn't say who asks: the log does
 				Observe: func(msg []byte, who string) {
 					if line := signRequest(msg, who); line != "" {
 						log(line)
-						notify(line)
 					}
 				},
 			}

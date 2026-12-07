@@ -557,13 +557,13 @@ Nothing of this is run by hand: `nimble apply` (and `nimble update`) set it up o
 
 macOS remembers a Touch ID for a Secure Enclave key per process: a long-running agent, asked once, would be answered by the key without Touch ID from then on — after a lock, after the grant ran out. So the agent runs every key agreement that no grant answers in a process of its own (`nimble token kek`, hidden), which asks for Touch ID anew and ends. The grants are the only reuse.
 
-**Who is asking.** The Touch ID dialog of macOS for these keys says only "ctkcardtoken needs to authenticate": not which key, not who asks, not what for. So for every key use it sees, the agent shows a notification ("nimble agent") and writes the same line into its log:
+**Who is asking.** On its own, the Touch ID dialog of macOS for these keys says only "ctkcardtoken needs to authenticate": not which key, not who asks, not what for. For a sealed token nimble puts the reason into the dialog itself: every key agreement uses a new authentication context (`LAContext`) whose `localizedReason` is "open nimble's sealed token gh for git" (or "… for swan (ssh)"), invalidated right after. macOS shows it as "ctkcardtoken is trying to open nimble's sealed token gh for git." The signatures for ssh logins and sudo are made by macOS's own agent, whose dialog nimble can't word. For every key use it sees, the agent writes a line into its log (`~/.nimble/cache/agent/agent.log`):
 
-- a sealed token: `gh asks to open the sealed token gh`, `swan (ssh) asks to open the sealed token gh` — the name of the token is what the requester says;
+- a sealed token: `request: gh asks to open nimble's sealed token gh`, `request: swan (ssh) asks to open nimble's sealed token gh` — the name of the token is what the requester says;
 - an ssh login: `log in to swan as debian — the daily key ssh`;
 - any other signature through an ssh session: `swan asks for a signature (sudo there, or git over ssh) — the daily key ssh` (pam_rssh's sudo confirmation comes this way).
 
-Who is the process at the other end of the agent's socket (`LOCAL_PEERPID`): for an ssh session the local `ssh` and its host, for a forwarded request the session it came through; for `nimble token run … -- gh` the command; for git's credential helper `git`. A request answered within a grant is logged, not shown. `NIMBLE_AGENT_QUIET=1` in the agent's environment turns the notifications off; the log stays.
+Who is the process at the other end of the agent's socket (`LOCAL_PEERPID`): for an ssh session the local `ssh` and its host, for a forwarded request the session it came through; for `nimble token run … -- gh` the command; for git's credential helper `git`. A request answered within a grant is logged as such (`answered within the grant: …`).
 
 **Programs, from the token's labels** — on the Mac and on every host:
 
@@ -579,7 +579,7 @@ Who is the process at the other end of the agent's socket (`LOCAL_PEERPID`): for
 - `seal-keys@nimblescape.com` lists the keys it opens tokens with: the token keys of this Mac that run a key agreement, and `fido2` when it runs in a terminal and a YubiKey is plugged in.
 - `seal-kek@nimblescape.com` runs the key agreement for one recipient stanza, after Touch ID (or the YubiKey's PIN and touch), and returns only the key-wrapping key of that stanza.
 
-It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). On a Mac launchd runs it and the shells point `SSH_AUTH_SOCK` at it (see [Set up by nimble](#set-up-by-nimble)); by hand, `nimble agent` in a terminal and `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock` do the same. ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). It keeps the grants. A program on a host then opens a token sealed for this Mac — the host has the sealed tokens of `tokens/` in its snapshot, so `nimble token print gh` finds one by name there: the private key stays on the Mac, the secret is never written to a file on the host, and each request is shown as a notification on the Mac (see "Who is asking") and asks for Touch ID — within the grant, not even that. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
+It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). On a Mac launchd runs it and the shells point `SSH_AUTH_SOCK` at it (see [Set up by nimble](#set-up-by-nimble)); by hand, `nimble agent` in a terminal and `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock` do the same. ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). It keeps the grants. A program on a host then opens a token sealed for this Mac — the host has the sealed tokens of `tokens/` in its snapshot, so `nimble token print gh` finds one by name there: the private key stays on the Mac, the secret is never written to a file on the host, and each request asks for Touch ID on the Mac, its dialog naming the token and the host (see "Who is asking") — within the grant, not even that. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
 
 ### For other programs: the package seal
 

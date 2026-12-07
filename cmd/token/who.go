@@ -5,23 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
-// The Touch ID dialog of macOS for a Secure Enclave key says only "ctkcardtoken needs to
-// authenticate": not which key, not who asks, not what for. So nimble agent says it: for
-// every key use it sees — a sealed token, an ssh login, a signature for sudo on a host — it
-// shows a notification naming who asks (the program, or the host of an ssh session) and
-// what for, and writes the same line into its log.
+// Who asks for a key: the Touch ID dialog for a sealed token names the token and who asks
+// for it (the reason nimble passes to macOS). For every key use it sees — a sealed token,
+// an ssh login, a signature for sudo on a host, whose dialogs macOS's agent words without
+// saying who — nimble agent writes a line into its log naming who asks (the program, or the
+// host of an ssh session) and what for.
 
 // describePeer names the process pid: the host of an ssh connection, the command nimble
 // token run starts, git's credential helper, else the program.
@@ -184,28 +180,4 @@ func keyName(blob []byte) string {
 		}
 	}
 	return "the key SHA256:" + base64.RawStdEncoding.EncodeToString(want)[:12] + "…"
-}
-
-var notified struct {
-	sync.Mutex
-	text string
-	at   time.Time
-}
-
-// notify shows text as a macOS notification of nimble agent, unless the same text was shown
-// a moment ago (an ssh login asks once per key it tries).
-func notify(text string) {
-	if runtime.GOOS != "darwin" || os.Getenv("NIMBLE_AGENT_QUIET") != "" {
-		return
-	}
-	notified.Lock()
-	if notified.text == text && time.Since(notified.at) < 3*time.Second {
-		notified.Unlock()
-		return
-	}
-	notified.text, notified.at = text, time.Now()
-	notified.Unlock()
-	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
-	script := `display notification "` + esc(text) + `" with title "nimble agent"`
-	go func() { _ = exec.Command("osascript", "-e", script).Run() }()
 }
