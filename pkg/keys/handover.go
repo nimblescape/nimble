@@ -82,7 +82,7 @@ func (h Handover) Describe(c *config.Config) string {
 	waiting := h.Waiting(c)
 	switch {
 	case len(waiting) == 0 && h.Kind() == "yubikey":
-		return "every host has the new key — the old credential on the YubiKey can go: nimble key yubikey end-handover " + h.Name()
+		return "every host has the new key — the old credential on the YubiKey can go: nimble key yubikey retire " + h.Name()
 	case len(waiting) == 0:
 		return "every host has the new key"
 	case h.Overdue():

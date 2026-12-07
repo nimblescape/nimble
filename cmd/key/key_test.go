@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// renew and end-handover are subcommands of enclave and yubikey; a domain or a YubiKey name
+// renew and retire are subcommands of enclave and yubikey; a domain or a YubiKey name
 // still goes to enclave or yubikey itself; the earlier flags still parse, hidden.
 func TestKeySubcommands(t *testing.T) {
 	root := NewCmdKey()
@@ -18,10 +18,10 @@ func TestKeySubcommands(t *testing.T) {
 		{[]string{"enclave", "lab"}, "enclave", "lab"},
 		{[]string{"enclave", "renew"}, "enclave renew", ""},
 		{[]string{"enclave", "renew", "lab"}, "enclave renew", "lab"},
-		{[]string{"enclave", "end-handover", "lab"}, "enclave end-handover", "lab"},
+		{[]string{"enclave", "retire", "lab"}, "enclave retire", "lab"},
 		{[]string{"yubikey", "safe-home"}, "yubikey", "safe-home"},
 		{[]string{"yubikey", "renew", "safe-home"}, "yubikey renew", "safe-home"},
-		{[]string{"yubikey", "end-handover", "safe-home"}, "yubikey end-handover", "safe-home"},
+		{[]string{"yubikey", "retire", "safe-home"}, "yubikey retire", "safe-home"},
 	} {
 		c, rest, err := root.Find(tc.args)
 		if err != nil {

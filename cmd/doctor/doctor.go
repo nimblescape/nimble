@@ -144,7 +144,7 @@ func mac(r *nimble.Report, c *config.Config) {
 			r.OK("daily key "+label, "Secure Enclave"+valid)
 		}
 		if nimble.Exists(handle + ".old") {
-			r.Note("old daily key "+label, "kept for hosts that don't have the new one yet — after nimble update all: nimble key enclave end-handover [domain]")
+			r.Note("old daily key "+label, "kept for hosts that don't have the new one yet — after nimble update all: nimble key enclave retire [domain]")
 		}
 	}
 	backups := 0
