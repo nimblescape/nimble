@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/nimblescape/nimble/cmd/keyval"
@@ -89,27 +90,44 @@ func newList() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for _, t := range ts {
-				mark := " "
-				if t.Name == c.DefaultTemplate {
-					mark = nimble.Green("*")
-				}
-				os, shell := t.OS, t.Shell
-				if os == "" {
-					os = "both"
-				}
-				if shell == "" {
-					shell = "default"
-				}
-				fmt.Printf("%s %-14s %-7s shell %-8s %s\n", mark, t.Name, os, shell, strings.Join(t.Tools, ","))
-				if t.Description != "" {
-					fmt.Printf("  %s\n", nimble.Bold("")+t.Description)
-				}
-			}
+			fmt.Print(templateTable(ts, c.DefaultTemplate))
 			fmt.Println("\n* = default template (nimble template default <name>)")
 			return nil
 		},
 	}
+}
+
+// templateTable lays the templates out as host list does: a header, a row each, and the
+// tools last, as that list has no bound. The default template is marked with *.
+func templateTable(ts []config.Template, def string) string {
+	wn, wd := len("name"), len("description")
+	for _, t := range ts {
+		wn = max(wn, utf8.RuneCountInString(t.Name))
+		wd = max(wd, utf8.RuneCountInString(t.Description))
+	}
+	var b strings.Builder
+	row := func(mark, name, sys, shell, desc, tools string) {
+		fmt.Fprintf(&b, "%s %-*s  %-7s %-7s %-*s  %s\n", mark, wn, name, sys, shell, wd, desc, tools)
+	}
+	row(" ", "name", "os", "shell", "description", "tools")
+	for _, t := range ts {
+		mark := " "
+		if t.Name == def {
+			mark = nimble.Green("*")
+		}
+		sys, shell, tools := t.OS, t.Shell, strings.Join(t.Tools, ",")
+		if sys == "" {
+			sys = "both"
+		}
+		if shell == "" {
+			shell = "system" // as host list: the system's default login shell
+		}
+		if tools == "" {
+			tools = "-"
+		}
+		row(mark, t.Name, sys, shell, t.Description, tools)
+	}
+	return b.String()
 }
 
 func newShow() *cobra.Command {
