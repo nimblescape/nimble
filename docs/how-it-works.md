@@ -393,6 +393,7 @@ A host gets only what it needs, never the repo:
 
 - `hosts/<host>.yaml` (with its tools and shell: no template), `toolchain/pins.yaml`, `shell/`, `personal/shell/` if present
 - the public keys its domain trusts
+- the sealed tokens of `tokens/` (see [Tokens](#tokens)); a token in clear text there is left out, with a warning
 - the sources of the links that apply to Debian
 - a reduced `nimble.yaml` (no default template, only its own domain, the shared links) and, if there are personal links for Debian, `personal/nimble.yaml`
 - `.sent/hosts/<host>.yaml`: the host file once more, as sent — the base for merging the host's own changes back
@@ -483,7 +484,7 @@ A token is a secret such as the API key of a provider. nimble keeps it in one of
 
 | Form | Where | Shared | Opened by |
 |---|---|---|---|
-| Sealed | `tokens/<name>.yaml` in the config repo (`--local`: `~/.config/nimble/tokens/`) | yes: `nimble push` publishes it | a registered sealing key: Touch ID on a Mac, PIN and touch on a YubiKey |
+| Sealed | `tokens/<name>.yaml` in the config repo (`--local`: `~/.config/nimble/tokens/`) | yes: `nimble push` publishes it, and `nimble update <host>` sends it to the hosts in their snapshot | a registered sealing key: Touch ID on a Mac, PIN and touch on a YubiKey |
 | Clear text | `~/.config/nimble/tokens/<name>`, mode 600 | never | nothing: the file content is the secret |
 
 ### Sealing keys
@@ -543,7 +544,7 @@ Every command takes a name (`~/.config/nimble/tokens` first, then `tokens/`) or 
 - `seal-keys@nimblescape.com` lists the keys it opens tokens with: the token keys of this Mac that run a key agreement, and `fido2` when it runs in a terminal and a YubiKey is plugged in.
 - `seal-kek@nimblescape.com` runs the key agreement for one recipient stanza, after Touch ID (or the YubiKey's PIN and touch), and returns only the key-wrapping key of that stanza.
 
-It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). With `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock`, ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). A program on a host then opens a token sealed for this Mac: the token and the private key stay where they are, and each request shows in the agent's terminal and asks for Touch ID. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
+It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). With `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock`, ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). A program on a host then opens a token sealed for this Mac — the host has the sealed tokens of `tokens/` in its snapshot, so `nimble token print gh` finds one by name there: the private key stays on the Mac, the secret is never written to a file on the host, and each request shows in the agent's terminal and asks for Touch ID. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
 
 ### For other programs: the package seal
 
