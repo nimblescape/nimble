@@ -39,7 +39,7 @@ func FinishHandovers() {
 			if nimble.Exists(handle + ".old.pub") {
 				nimble.Step("every host has the renewed key " + h.Name() + ": removing the old one from this Mac")
 				if err := keys.DropOldEnclave(handle); err != nil {
-					nimble.Warn("the old key stays: " + err.Error() + " — nimble key enclave --drop-old")
+					nimble.Warn("the old key stays: " + err.Error() + " — nimble key enclave end-handover [domain]")
 					continue
 				}
 				if err := setup.SSHConfig(c); err != nil {

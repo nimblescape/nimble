@@ -82,7 +82,7 @@ func (h Handover) Describe(c *config.Config) string {
 	waiting := h.Waiting(c)
 	switch {
 	case len(waiting) == 0 && h.Kind() == "yubikey":
-		return "every host has the new key — the old credential on the YubiKey can go: nimble key yubikey " + h.Name() + " --drop-old"
+		return "every host has the new key — the old credential on the YubiKey can go: nimble key yubikey end-handover " + h.Name()
 	case len(waiting) == 0:
 		return "every host has the new key"
 	case h.Overdue():
@@ -127,7 +127,7 @@ func saveHandovers(hs []Handover) error {
 	if err := os.MkdirAll(filepath.Dir(handoverFile()), 0o755); err != nil {
 		return err
 	}
-	head := "# Key renewals in progress on this workstation (nimble key enclave|yubikey --renew).\n"
+	head := "# Key renewals in progress on this workstation (nimble key enclave|yubikey renew).\n"
 	return os.WriteFile(handoverFile(), append([]byte(head), b...), 0o644)
 }
 

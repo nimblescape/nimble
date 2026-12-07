@@ -36,6 +36,6 @@ func TestFinishHandovers(t *testing.T) {
 		t.Error("the complete daily-key handover didn't end")
 	}
 	if y, ok := keys.FindHandover("yubikey/safe"); !ok || len(y.Done) != 2 {
-		t.Errorf("the YubiKey handover must wait for --drop-old: %+v %v", y, ok)
+		t.Errorf("the YubiKey handover must wait for end-handover: %+v %v", y, ok)
 	}
 }

@@ -121,12 +121,12 @@ func newEnclave() *cobra.Command {
 	var handover string
 	cmd := &cobra.Command{
 		Use:   "enclave [domain]",
-		Short: "Create or renew this workstation's daily key for a domain",
+		Short: "Create, renew or hand over this workstation's daily key for a domain",
 		Long: heredoc.Doc(`
 			Make sure this Mac has the domain's daily key in its Secure Enclave (Touch ID): create
-			one if there is none, renew it when it is invalid or about to expire — or now, with
-			--renew. Then save its key handle in ~/.ssh, add its public key to keys/enclave/ and
-			commit.
+			one if there is none, renew it when it is invalid or about to expire. Then save its
+			key handle in ~/.ssh, add its public key to keys/enclave/ and commit.
+			nimble key enclave renew renews it now, also while it is still valid.
 
 			A renewal hands over from the old key to the new one. The new key is the primary one
 			at once: it replaces the old one in keys/enclave/ and ssh offers it first, so every
@@ -136,20 +136,23 @@ func newEnclave() *cobra.Command {
 			weren't updated yet stay reachable. nimble update and init note each host that has
 			the new key; once every managed host of the domain has it, the next nimble update
 			removes the old key from this Mac by itself. nimble key list shows how far it is.
-			--drop-old removes it earlier, after a warning naming the hosts that would then
-			need a YubiKey.
+			nimble key enclave end-handover removes it earlier, after a warning naming the hosts
+			that would then need a YubiKey.
 
 			On a new Mac a YubiKey backup gets you onto the hosts for that first nimble update all
 			(nimble update all --yubikey). Without a domain: the default domain (the first in
 			nimble.yaml), which every host without a domain: line belongs to.
 		`),
 		Example: heredoc.Doc(`
-			nimble key enclave                          # the default domain
-			nimble key enclave lab                      # the domain lab
-			nimble key enclave --renew --handover 7d    # a new key now; the old one for a week at most
-			nimble key enclave --drop-old               # end a handover early
+			nimble key enclave                              # the default domain
+			nimble key enclave lab                          # the domain lab
+			nimble key enclave renew --handover 7d          # a new key now; the old one for a week at most
+			nimble key enclave end-handover                 # end a handover early
 		`),
 		Args: cobra.MaximumNArgs(1),
+		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+			return domainNames(), cobra.ShellCompDirectiveNoFileComp
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if runtime.GOOS != "darwin" {
 				return errors.New("daily keys in a TPM on Debian workstations come later — use a YubiKey meanwhile (nimble key yubikey)")
@@ -182,7 +185,7 @@ func newEnclave() *cobra.Command {
 				nimble.Step("Secure Enclave key " + cur.Label + " — " + validity(cur))
 			case ok: // renew: a new key next to the old one, which stays until the hosts have the new one
 				if nimble.Exists(handle + ".old.pub") {
-					return errors.New("a handover from an earlier renewal is still running (" + nimble.Tilde(handle+".old") + ") — let it end, or end it: nimble key enclave --drop-old")
+					return errors.New("a handover from an earlier renewal is still running (" + nimble.Tilde(handle+".old") + ") — let it end, or end it: nimble key enclave end-handover [domain]")
 				}
 				if renew {
 					nimble.Step("renewing the daily key " + cur.Label + " (" + validity(cur) + ")")
@@ -249,10 +252,66 @@ func newEnclave() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&renew, "renew", false, "create a new key now, even if the current one is still valid")
+	// --handover also counts here: an expiring key is renewed without renew
 	cmd.Flags().StringVar(&handover, "handover", "14d", "how long a renewal keeps the old key at most (e.g. 7d, 2w)")
-	cmd.Flags().BoolVar(&dropOld, "drop-old", false, "end a handover now: remove the old key from this Mac")
+	// the earlier flags, still taken
+	cmd.Flags().BoolVar(&renew, "renew", false, "create a new key now")
+	cmd.Flags().BoolVar(&dropOld, "drop-old", false, "end a handover now")
+	_ = cmd.Flags().MarkDeprecated("renew", "use nimble key enclave renew [domain]")
+	_ = cmd.Flags().MarkDeprecated("drop-old", "use nimble key enclave end-handover [domain]")
+
+	renewCmd := &cobra.Command{
+		Use:   "renew [domain]",
+		Short: "Renew this Mac's daily key now and hand over from the old one",
+		Long: heredoc.Doc(`
+			Create a new daily key for the domain in this Mac's Secure Enclave now, also while
+			the current one is still valid, and hand over to it: the new key is the primary one
+			at once, the old one stays on this Mac for --handover (14 days by default, at most
+			until it expires), so the hosts that weren't updated yet stay reachable. Refused while
+			an earlier handover of the same key is still running. Without a domain: the default
+			domain.
+		`),
+		Example: heredoc.Doc(`
+			nimble key enclave renew                   # the default domain
+			nimble key enclave renew lab --handover 7d
+		`),
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: cmd.ValidArgsFunction,
+		RunE: func(_ *cobra.Command, args []string) error {
+			renew = true
+			return cmd.RunE(cmd, args)
+		},
+	}
+	renewCmd.Flags().StringVar(&handover, "handover", "14d", "how long the old key stays at most (e.g. 7d, 2w)")
+	endCmd := &cobra.Command{
+		Use:   "end-handover [domain]",
+		Short: "End a handover now: remove the old daily key from this Mac",
+		Long: heredoc.Doc(`
+			Remove the old daily key that a renewal kept on this Mac, before every host has the
+			new one. If hosts are still waiting, nimble names them (afterwards only a YubiKey
+			reaches them) and asks, default no. Without a domain: the default domain.
+		`),
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: cmd.ValidArgsFunction,
+		RunE: func(_ *cobra.Command, args []string) error {
+			dropOld = true
+			return cmd.RunE(cmd, args)
+		},
+	}
+	cmd.AddCommand(renewCmd, endCmd)
 	return cmd
+}
+
+// subcommandNames can't be a domain's or a YubiKey's name: nimble key enclave|yubikey <name>
+// would run the subcommand.
+var subcommandNames = map[string]bool{"renew": true, "end-handover": true}
+
+func domainNames() []string {
+	c, err := config.Load()
+	if err != nil {
+		return nil
+	}
+	return c.DomainNames()
 }
 
 // createEnclave creates a Secure Enclave key (Touch ID for every use). Labels aren't unique
@@ -408,22 +467,22 @@ func newYubikey() *cobra.Command {
 			reach the hosts with a backup — on a new workstation, or when the daily key is lost
 			or expired — add --yubikey to the command: nimble update all --yubikey.
 
-			--renew <name> gives a registered YubiKey a new key, handed over like a daily key:
-			the new key goes on the YubiKey next to the old one and replaces it in
-			keys/yubikey/, so every host trusts it from its next nimble update; until then the
+			nimble key yubikey renew <name> gives a registered YubiKey a new key, handed over
+			like a daily key: the new key goes on the YubiKey next to the old one and replaces it
+			in keys/yubikey/, so every host trusts it from its next nimble update; until then the
 			old one still opens the hosts (--yubikey offers both). nimble update and init note
 			each host that has the new key; nimble key list shows how far the handover is, and
 			says when every managed host has it (--handover is the deadline, 14 days by
-			default). Then plug the YubiKey in once more: --drop-old <name> deletes the old key
-			from it.
+			default). Then plug the YubiKey in once more: nimble key yubikey end-handover <name>
+			deletes the old key from it.
 
 			Uses ykman and an OpenSSH that talks to FIDO keys, which nimble apply sets up on
 			every workstation.
 		`),
 		Example: heredoc.Doc(`
-			nimble key yubikey safe-home              # register a YubiKey
-			nimble key yubikey --renew safe-home      # give it a new key, hand over from the old one
-			nimble key yubikey --drop-old safe-home   # every host has the new key: delete the old one
+			nimble key yubikey safe-home                 # register a YubiKey
+			nimble key yubikey renew safe-home           # give it a new key, hand over from the old one
+			nimble key yubikey end-handover safe-home    # every host has the new key: delete the old one
 		`),
 		Args: cobra.MaximumNArgs(1),
 		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
@@ -439,7 +498,7 @@ func newYubikey() *cobra.Command {
 			}
 			if renew || dropOld {
 				if renew && dropOld {
-					return errors.New("--renew or --drop-old, not both")
+					return errors.New("renew or end-handover, not both")
 				}
 				name, err := nimble.Arg(args, 0, "YubiKey", yubikeyNames())
 				if err != nil {
@@ -469,6 +528,9 @@ func newYubikey() *cobra.Command {
 				if !nameRe.MatchString(name) { // it becomes a file name: keys/yubikey/<name>.pub
 					return fmt.Errorf("name %q: letters, digits, '.', '-' and '_'", name)
 				}
+				if subcommandNames[name] {
+					return fmt.Errorf("name %q is a subcommand of nimble key yubikey — another name", name)
+				}
 				if nimble.Exists(nimble.RepoFile("keys", "yubikey", name+".pub")) {
 					return fmt.Errorf("keys/yubikey/%s.pub exists — another name, or nimble key remove %s first", name, name)
 				}
@@ -495,9 +557,49 @@ func newYubikey() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&renew, "renew", false, "give a registered YubiKey a new key and hand over from the old one")
-	cmd.Flags().StringVar(&handover, "handover", "14d", "with --renew: the deadline for every host to get the new key (e.g. 30d, 4w)")
-	cmd.Flags().BoolVar(&dropOld, "drop-old", false, "end a handover: delete the old key from the YubiKey")
+	// the earlier flags, still taken
+	cmd.Flags().BoolVar(&renew, "renew", false, "give a registered YubiKey a new key")
+	cmd.Flags().StringVar(&handover, "handover", "14d", "with --renew: the deadline for every host to get the new key")
+	cmd.Flags().BoolVar(&dropOld, "drop-old", false, "end a handover")
+	_ = cmd.Flags().MarkDeprecated("renew", "use nimble key yubikey renew <name>")
+	_ = cmd.Flags().MarkDeprecated("handover", "use nimble key yubikey renew <name> --handover …")
+	_ = cmd.Flags().MarkDeprecated("drop-old", "use nimble key yubikey end-handover <name>")
+
+	renewCmd := &cobra.Command{
+		Use:   "renew [name]",
+		Short: "Give a registered YubiKey a new key and hand over from the old one",
+		Long: heredoc.Doc(`
+			Plug the registered YubiKey <name> in alone: it gets a new resident key next to its
+			old one, whose public key replaces keys/yubikey/<name>.pub. Every host trusts the new
+			key from its next nimble update; until then the old one still opens the hosts.
+			--handover is the deadline for every host to have it (14 days by default). Then:
+			nimble key yubikey end-handover <name>. Without a name: a list to pick from.
+		`),
+		Example:           "  nimble key yubikey renew safe-home --handover 30d",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: cmd.ValidArgsFunction,
+		RunE: func(_ *cobra.Command, args []string) error {
+			renew = true
+			return cmd.RunE(cmd, args)
+		},
+	}
+	renewCmd.Flags().StringVar(&handover, "handover", "14d", "the deadline for every host to get the new key (e.g. 30d, 4w)")
+	endCmd := &cobra.Command{
+		Use:   "end-handover [name]",
+		Short: "End a YubiKey's handover: delete the old key from it",
+		Long: heredoc.Doc(`
+			Plug the YubiKey <name> in alone: nimble checks it is <name> and deletes every nimble
+			credential on it but the registered one. If hosts don't have the new key yet, nimble
+			names them and asks, default no. Without a name: a list to pick from.
+		`),
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: cmd.ValidArgsFunction,
+		RunE: func(_ *cobra.Command, args []string) error {
+			dropOld = true
+			return cmd.RunE(cmd, args)
+		},
+	}
+	cmd.AddCommand(renewCmd, endCmd)
 	return cmd
 }
 
@@ -545,7 +647,7 @@ func identify(keygen, name, dir string) ([]string, error) {
 func renewYubikey(keygen, name string, span time.Duration) error {
 	key := "yubikey/" + name
 	if h, ok := keys.FindHandover(key); ok {
-		return errors.New("a handover of " + name + " since " + h.Since.Format("2006-01-02") + " isn't finished — end it first: nimble key yubikey --drop-old " + name)
+		return errors.New("a handover of " + name + " since " + h.Since.Format("2006-01-02") + " isn't finished — end it first: nimble key yubikey end-handover " + name)
 	}
 	plugIn(name)
 	tmp, err := os.MkdirTemp("", "nimble-yubikey")
@@ -581,7 +683,7 @@ func renewYubikey(keygen, name string, span time.Duration) error {
 	nimble.Say("'" + name + "' carries the new key and, until the handover ends, the old one")
 	nimble.Pause("Unplug '" + name + "' — it can go back into its safe")
 	nimble.Step("roll it out: nimble update all (by " + h.Until.Format("2006-01-02") + ") — nimble key list shows which hosts still trust only the old key")
-	nimble.Step("then delete the old key from it: nimble key yubikey --drop-old " + name)
+	nimble.Step("then delete the old key from it: nimble key yubikey end-handover " + name)
 	return nil
 }
 

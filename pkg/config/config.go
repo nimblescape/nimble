@@ -322,8 +322,12 @@ func SetDefaultTemplate(name string) error {
 	return EditYAML(nimble.RepoFile("nimble.yaml"), func(doc *yaml.Node) error { return setScalar(doc, "defaultTemplate", name) })
 }
 
-// AddDomain appends a domain to nimble.yaml.
+// AddDomain appends a domain to nimble.yaml. renew and end-handover are subcommands of nimble
+// key enclave [domain], so no domain takes those names.
 func AddDomain(name, label string) error {
+	if name == "renew" || name == "end-handover" {
+		return fmt.Errorf("domain name %q is a subcommand of nimble key enclave — another name", name)
+	}
 	return EditYAML(nimble.RepoFile("nimble.yaml"), func(doc *yaml.Node) error {
 		root := doc.Content[0]
 		doms := mapValue(root, "domains")
