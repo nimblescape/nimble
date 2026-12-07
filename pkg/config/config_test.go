@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func repo(t *testing.T) string {
@@ -319,5 +320,38 @@ func TestValidateJumpReach(t *testing.T) {
 	write("hosts/swan.yaml", "address: s\nreach: [grizzly]\njump: gw\n")
 	if e := errs(); e != "" {
 		t.Errorf("snapshot: %s", e)
+	}
+}
+
+func TestTokenGrant(t *testing.T) {
+	dir := repo(t)
+	base := "format: 2\ndefaultTemplate: dev\ndomains:\n  nimblescape:\n    label: ssh\n  school:\n    label: htl\nlinks: []\n"
+	tools := []string{"starship", "go", "docker"}
+	for grant, want := range map[string]time.Duration{"": DefaultTokenGrant, "30m": 30 * time.Minute, "0": 0, "1h30m": 90 * time.Minute} {
+		body := base
+		if grant != "" {
+			body += "tokenGrant: " + grant + "\n"
+		}
+		os.WriteFile(filepath.Join(dir, "nimble.yaml"), []byte(body), 0o644)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Grant(); got != want {
+			t.Errorf("tokenGrant %q: %s, want %s", grant, got, want)
+		}
+		if errs := Validate(tools); len(errs) > 0 {
+			t.Errorf("tokenGrant %q reported: %v", grant, errs)
+		}
+	}
+	for _, bad := range []string{"15", "-5m", "48h", "soon"} {
+		os.WriteFile(filepath.Join(dir, "nimble.yaml"), []byte(base+"tokenGrant: "+bad+"\n"), 0o644)
+		errs := Validate(tools)
+		if len(errs) == 0 || !strings.Contains(errs[0].Error(), "tokenGrant") {
+			t.Errorf("tokenGrant %q not reported: %v", bad, errs)
+		}
+		if c, _ := Load(); c.Grant() != DefaultTokenGrant {
+			t.Errorf("a bad tokenGrant %q isn't the default", bad)
+		}
 	}
 }

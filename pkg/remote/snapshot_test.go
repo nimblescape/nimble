@@ -2,6 +2,8 @@ package remote
 
 import (
 	"bytes"
+	"crypto/ecdh"
+	"crypto/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nimblescape/nimble/pkg/config"
+	"github.com/nimblescape/nimble/seal"
 )
 
 func TestSnapshot(t *testing.T) {
@@ -229,5 +232,57 @@ func TestUnpack(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".nimble.new")); err == nil {
 		t.Fatal(".nimble.new stayed")
+	}
+}
+
+// A host gets the sealed tokens of tokens/, so a program there opens one through the
+// forwarded agent; a token in clear text stays on the workstation.
+func TestSnapshotTokens(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("NIMBLE_HOME", repo)
+	w := func(rel, body string) {
+		p := filepath.Join(repo, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o600)
+	}
+	w("nimble.yaml", "format: 2\ndomains:\n  home:\n    label: ssh\nlinks: []\n")
+	w("hosts/swan.yaml", "address: swan.example.com\n")
+	w("toolchain/pins.yaml", "go: 1.27.2\n")
+	w("shell/common.sh", "# shared\n")
+	w("keys/enclave/mac-ssh.pub", "sk-ecdsa-sha2-nistp256@openssh.com AAAA mac-ssh\n")
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := seal.Seal("gh", seal.Labels{"host": "github.com"}, []byte("gho_secret"),
+		[]seal.Recipient{{Name: "enclave/mac", Kind: seal.KindEnclave, Public: key.PublicKey().Bytes(), Handle: []byte("handle")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tok.Save(filepath.Join(repo, "tokens", "gh.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	w("tokens/plain", "clear-secret\n") // push refuses it; uncommitted, it could be there
+
+	dir, err := Snapshot("swan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sent, err := os.ReadFile(filepath.Join(dir, "tokens", "gh.yaml"))
+	if err != nil || !seal.IsSealed(sent) {
+		t.Fatalf("sealed token not in the snapshot: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tokens", "plain")); err == nil {
+		t.Error("a token in clear text was sent")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "tokens", "gh.yaml")); bytes.Contains(b, []byte("gho_secret")) {
+		t.Error("the secret is readable in the snapshot")
+	}
+	// on the host, the token is found by name in the snapshot
+	t.Setenv("NIMBLE_HOME", dir)
+	ts, err := seal.ListIn(filepath.Join(dir, "tokens"))
+	if err != nil || len(ts) != 1 || ts[0].Name != "gh" || !ts[0].Sealed() {
+		t.Fatalf("tokens on the host: %v %v", ts, err)
 	}
 }

@@ -13,12 +13,14 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/seal"
 	"gopkg.in/yaml.v3"
 )
 
 // A host gets a snapshot of the config, not the repo: only what it needs — its own host
-// file and template, the pins, the shell files, its domain's keys, the links (and their
-// files) for Debian — without git history, other hosts, other people's or macOS-only files.
+// file and template, the pins, the shell files, its domain's keys, the sealed tokens, the
+// links (and their files) for Debian — without git history, other hosts, other people's or
+// macOS-only files, or a token in clear text.
 // The workstation keeps the repo and sends a fresh snapshot with every nimble update <host>,
 // after reading back what was changed on the host (its own host file, see HostChanges).
 
@@ -56,6 +58,22 @@ func Snapshot(name string) (string, error) {
 	for _, k := range keys.Trusted(d) {
 		rel, _ := filepath.Rel(repo, k.Path())
 		files = append(files, rel)
+	}
+	// the sealed tokens: a program on the host opens one through the agent forwarded from
+	// the workstation (Touch ID there). One in clear text never leaves this machine.
+	ts, err := seal.ListIn(filepath.Join(repo, "tokens"))
+	if err != nil {
+		nimble.Warn("tokens/: " + err.Error() + " — not sent")
+	}
+	for _, t := range ts {
+		rel, err := filepath.Rel(repo, t.Path)
+		switch {
+		case err != nil || strings.HasPrefix(rel, ".."):
+		case !t.Sealed():
+			nimble.Warn(rel + " is a token in clear text: not sent to " + name + " (nimble token seal " + t.Name + ")")
+		default:
+			files = append(files, rel)
+		}
 	}
 	var shared, personal []config.Link
 	for _, l := range c.Links {

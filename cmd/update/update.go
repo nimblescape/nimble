@@ -8,6 +8,7 @@ import (
 	"github.com/MakeNowJust/heredoc"
 	"github.com/nimblescape/nimble/cmd/push"
 	"github.com/nimblescape/nimble/cmd/self"
+	"github.com/nimblescape/nimble/cmd/token"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/harden"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -70,6 +71,9 @@ func local() error {
 	applied := setup.Apply(setup.Options{Upgrade: true})
 	if applied != nil && !errors.Is(applied, setup.ErrTools) {
 		return applied
+	}
+	if err := token.Setup(); err != nil { // a Mac: the agent, its sealing key, gh's login sealed (asks first)
+		nimble.Warn("tokens: " + err.Error())
 	}
 	// a tool that failed to install doesn't hold up the hardening (it syncs the keys)
 	if nimble.IsDebian() {
