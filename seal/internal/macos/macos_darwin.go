@@ -56,7 +56,8 @@ var (
 		CFErrorCopyDescription, CFErrorGetCode uintptr
 		// Security
 		SecItemCopyMatching, SecKeyCopyPublicKey, SecKeyCopyExternalRepresentation,
-		SecKeyIsAlgorithmSupported, SecKeyCreateWithData, SecKeyCopyKeyExchangeResult uintptr
+		SecKeyIsAlgorithmSupported, SecKeyCreateWithData, SecKeyCopyKeyExchangeResult,
+		SecKeyCreateSignature uintptr
 	}
 	// Constants: the values of the framework's global variables (CFStringRef and others).
 	k struct {
@@ -64,7 +65,7 @@ var (
 		AttrKeyType, AttrKeyTypeECSECPrimeRandom, AttrKeySizeInBits, AttrAccessGroup,
 		AttrAccessGroupToken, AttrLabel, AttrApplicationLabel, AttrTokenID, MatchLimit,
 		MatchLimitAll, MatchLimitOne, ReturnRef, ReturnAttributes, ValueRef,
-		UseOperationPrompt, ECDHStandard uintptr
+		UseOperationPrompt, ECDHStandard, ECDSAMessageSHA256 uintptr
 		// addresses of structs, not their values
 		DictKeyCallBacks, DictValueCallBacks uintptr
 	}
@@ -134,6 +135,7 @@ func load() error {
 			"SecKeyIsAlgorithmSupported":       &fn.SecKeyIsAlgorithmSupported,
 			"SecKeyCreateWithData":             &fn.SecKeyCreateWithData,
 			"SecKeyCopyKeyExchangeResult":      &fn.SecKeyCopyKeyExchangeResult,
+			"SecKeyCreateSignature":            &fn.SecKeyCreateSignature,
 		})
 		value(cf, "kCFBooleanTrue", &k.CFBooleanTrue, false)
 		for name, p := range map[string]*uintptr{
@@ -145,7 +147,8 @@ func load() error {
 			"kSecAttrApplicationLabel": &k.AttrApplicationLabel, "kSecAttrTokenID": &k.AttrTokenID,
 			"kSecMatchLimit": &k.MatchLimit, "kSecMatchLimitAll": &k.MatchLimitAll, "kSecMatchLimitOne": &k.MatchLimitOne,
 			"kSecReturnRef": &k.ReturnRef, "kSecReturnAttributes": &k.ReturnAttributes, "kSecValueRef": &k.ValueRef,
-			"kSecKeyAlgorithmECDHKeyExchangeStandard": &k.ECDHStandard,
+			"kSecKeyAlgorithmECDHKeyExchangeStandard":         &k.ECDHStandard,
+			"kSecKeyAlgorithmECDSASignatureMessageX962SHA256": &k.ECDSAMessageSHA256,
 		} {
 			value(sec, name, p, false)
 		}
@@ -350,45 +353,11 @@ func publicKey(priv uintptr) []byte {
 // coordinate of the shared point, 32 bytes, as crypto/ecdh returns it. The token may ask
 // for Touch ID or a PIN first; prompt is the text macOS shows with it, where it shows one.
 func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
-	if err := load(); err != nil {
+	priv, done, err := privateKey(hash, prompt)
+	if err != nil {
 		return nil, err
 	}
-	hashData := cfData(hash)
-	defer release(hashData)
-	pairs := []uintptr{
-		k.Class, k.ClassKey,
-		k.AttrKeyClass, k.AttrKeyClassPrivate,
-		k.AttrAccessGroup, k.AttrAccessGroupToken,
-		k.AttrApplicationLabel, hashData,
-		k.MatchLimit, k.MatchLimitOne,
-		k.ReturnRef, k.CFBooleanTrue,
-	}
-	if prompt != "" && k.UseOperationPrompt != 0 {
-		p := cfString(prompt)
-		defer release(p)
-		pairs = append(pairs, k.UseOperationPrompt, p)
-	}
-	// the Touch ID dialog shows the context's reason (kSecUseOperationPrompt alone doesn't
-	// reach it for a token key); a new context for every key agreement, invalidated after.
-	// macOS words it "ctkcardtoken is trying to <reason>." in bold: an empty line before sets
-	// the reason apart from macOS's own words (its period is part of its template).
-	if prompt != "" {
-		if ctx, key := authContext("\n\n" + prompt); ctx != 0 {
-			defer endContext(ctx)
-			pairs = append(pairs, key, ctx)
-		}
-	}
-	query := cfDict(pairs...)
-	defer release(query)
-	var priv uintptr
-	status := int32(call(fn.SecItemCopyMatching, query, uintptr(unsafe.Pointer(&priv))))
-	if status == errItemNotFound {
-		return nil, ErrNoKey
-	}
-	if status != 0 {
-		return nil, fmt.Errorf("finding the token key (SecItemCopyMatching): OSStatus %d", status)
-	}
-	defer release(priv)
+	defer done()
 
 	peerData := cfData(peer)
 	defer release(peerData)
@@ -424,6 +393,76 @@ func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
 
 // Supported reports whether this build can reach the tokens of macOS.
 const Supported = true
+
+// privateKey finds the token key whose public key hash is hash, for one use: done releases
+// it and ends its authentication context. The Touch ID dialog of that use shows prompt —
+// macOS words it "ctkcardtoken is trying to <prompt>." in bold, so an empty line before
+// sets it apart from macOS's own words (the period is part of macOS's template). A new
+// context for every use, invalidated after: no later use reuses its Touch ID.
+func privateKey(hash []byte, prompt string) (priv uintptr, done func(), err error) {
+	if err := load(); err != nil {
+		return 0, nil, err
+	}
+	var cleanup []func()
+	finish := func() {
+		for i := len(cleanup) - 1; i >= 0; i-- {
+			cleanup[i]()
+		}
+	}
+	hashData := cfData(hash)
+	cleanup = append(cleanup, func() { release(hashData) })
+	pairs := []uintptr{
+		k.Class, k.ClassKey,
+		k.AttrKeyClass, k.AttrKeyClassPrivate,
+		k.AttrAccessGroup, k.AttrAccessGroupToken,
+		k.AttrApplicationLabel, hashData,
+		k.MatchLimit, k.MatchLimitOne,
+		k.ReturnRef, k.CFBooleanTrue,
+	}
+	if prompt != "" && k.UseOperationPrompt != 0 {
+		p := cfString(prompt)
+		cleanup = append(cleanup, func() { release(p) })
+		pairs = append(pairs, k.UseOperationPrompt, p)
+	}
+	if prompt != "" { // kSecUseOperationPrompt alone doesn't reach the dialog of a token key
+		if ctx, key := authContext("\n\n" + prompt); ctx != 0 {
+			cleanup = append(cleanup, func() { endContext(ctx) })
+			pairs = append(pairs, key, ctx)
+		}
+	}
+	query := cfDict(pairs...)
+	defer release(query)
+	status := int32(call(fn.SecItemCopyMatching, query, uintptr(unsafe.Pointer(&priv))))
+	if status == errItemNotFound {
+		finish()
+		return 0, nil, ErrNoKey
+	}
+	if status != 0 {
+		finish()
+		return 0, nil, fmt.Errorf("finding the token key (SecItemCopyMatching): OSStatus %d", status)
+	}
+	cleanup = append(cleanup, func() { release(priv) })
+	return priv, finish, nil
+}
+
+// Sign signs msg with the token key whose public key hash is hash: ECDSA over SHA-256 of
+// msg, the signature DER-encoded (X9.62). The token asks for Touch ID; prompt is its reason.
+func Sign(hash, msg []byte, prompt string) ([]byte, error) {
+	priv, done, err := privateKey(hash, prompt)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	data := cfData(msg)
+	defer release(data)
+	var cfErr uintptr
+	sig := call(fn.SecKeyCreateSignature, priv, k.ECDSAMessageSHA256, data, uintptr(unsafe.Pointer(&cfErr)))
+	if sig == 0 {
+		return nil, cfError("signing on the token (SecKeyCreateSignature)", cfErr)
+	}
+	defer release(sig)
+	return goBytes(sig), nil
+}
 
 // LocalAuthentication, through the Objective-C runtime (objc_msgSend is a C function too):
 // an LAContext with localizedReason set makes the Touch ID dialog of the key used with it

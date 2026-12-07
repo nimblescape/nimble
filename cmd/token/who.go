@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/seal"
 )
 
 // Who asks for a key: the Touch ID dialog for a sealed token names the token and who asks
@@ -19,17 +21,100 @@ import (
 // saying who — nimble agent writes a line into its log naming who asks (the program, or the
 // host of an ssh session) and what for.
 
-// describePeer names the process pid: the host of an ssh connection, the command nimble
-// token run starts, git's credential helper, else the program.
+// A key used by nimble itself, not through the agent (nimble token print, the check of
+// nimble token setup, the test of a new sealing key) names nimble's own process the same
+// way: "nimble token print in iTerm".
+func init() {
+	seal.Requester = func() string {
+		who := describeArgs(os.Args)
+		if origin := originOf(os.Getppid(), psProc); origin != "" {
+			who += " " + origin
+		}
+		return who
+	}
+}
+
+// describePeer names the process pid: the program — the host of an ssh connection, the
+// command nimble token run starts, git for git's credential helper — and where it was
+// started ("in iTerm", "for nimble update"): "ssh to swan in iTerm".
 func describePeer(pid int) string {
 	if pid <= 0 {
 		return ""
 	}
-	out, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
+	p, ok := psProc(pid)
+	if !ok {
 		return ""
 	}
-	return describeArgs(strings.Fields(string(out)))
+	who := describeArgs(p.args)
+	if origin := originOf(p.ppid, psProc); origin != "" {
+		who += " " + origin
+	}
+	return who
+}
+
+// proc is a process as ps shows it.
+type proc struct {
+	ppid int
+	comm string   // the executable's path
+	args []string // its command line, split at spaces
+}
+
+func psProc(pid int) (proc, bool) {
+	out, err := exec.Command("ps", "-o", "ppid=,comm=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return proc{}, false
+	}
+	ppid, comm, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	p := proc{comm: strings.TrimSpace(comm)}
+	p.ppid, _ = strconv.Atoi(ppid)
+	if a, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output(); err == nil {
+		p.args = strings.Fields(string(a))
+	}
+	return p, p.comm != ""
+}
+
+// passThrough are the programs between a requester and whoever started it: shells, sudo,
+// git's helpers, nimble's own wrapper. originOf looks past them.
+var passThrough = map[string]bool{"zsh": true, "-zsh": true, "bash": true, "-bash": true, "sh": true, "dash": true,
+	"fish": true, "login": true, "sudo": true, "env": true, "xargs": true, "git": true, "git-remote-https": true,
+	"git-remote-http": true, "ssh": true}
+
+// originOf says where the process pid (a requester's parent) comes from: the first app up
+// its parents ("in iTerm", "in Visual Studio Code", "in claude"), a nimble command ("for
+// nimble update"), else the first program that isn't a shell or a helper ("in tmux").
+func originOf(pid int, lookup func(int) (proc, bool)) string {
+	for i := 0; i < 12 && pid > 1; i++ {
+		p, ok := lookup(pid)
+		if !ok {
+			return ""
+		}
+		if app := appName(p.comm); app != "" {
+			return "in " + app
+		}
+		base := filepath.Base(p.comm)
+		switch {
+		case base == "nimble" && len(p.args) > 1 && p.args[1] == "token":
+			// nimble's own wrapper (token run, git-credential): look past it
+		case base == "nimble" && len(p.args) > 1:
+			return "for nimble " + p.args[1]
+		case base == "nimble":
+		case !passThrough[base]:
+			return "in " + base
+		}
+		pid = p.ppid
+	}
+	return ""
+}
+
+// appName is the macOS app an executable belongs to: the first folder of its path that ends
+// in .app ("/Applications/iTerm.app/Contents/MacOS/iTerm2": iTerm), "" for none.
+func appName(path string) string {
+	for _, part := range strings.Split(path, "/") {
+		if name, ok := strings.CutSuffix(part, ".app"); ok && name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 func describeArgs(args []string) string {
@@ -40,7 +125,7 @@ func describeArgs(args []string) string {
 	switch {
 	case prog == "ssh":
 		if h := sshHost(args[1:]); h != "" {
-			return h + " (ssh)"
+			return "ssh to " + h
 		}
 		return "ssh"
 	case prog == "nimble" && len(args) > 2 && args[1] == "token" && args[2] == "run":
@@ -96,17 +181,20 @@ func signRequest(msg []byte, who string) string {
 	if !ok {
 		return ""
 	}
-	key := keyName(blob)
+	return strings.ReplaceAll(signReason(data, who), "\n", " ") + " — " + keyName(blob)
+}
+
+// signReason is the Touch ID dialog's reason for a signature, after macOS's "ctkcardtoken is
+// trying to": what (a login names the user; any other signature through an ssh session is
+// pam_rssh's sudo confirmation, or git over ssh), then on a line of its own who asks.
+func signReason(data []byte, who string) string {
+	what := "sign"
 	if user, ok := loginUser(data); ok {
-		if strings.HasSuffix(who, " (ssh)") {
-			return "log in to " + strings.TrimSuffix(who, " (ssh)") + " as " + user + " — " + key
-		}
-		return who + " logs in as " + user + " — " + key
+		what = "log in as " + user
+	} else if strings.HasPrefix(who, "ssh to ") {
+		what = "confirm sudo"
 	}
-	if strings.HasSuffix(who, " (ssh)") {
-		return strings.TrimSuffix(who, " (ssh)") + " asks for a signature (sudo there, or git over ssh) — " + key
-	}
-	return who + " asks for a signature — " + key
+	return what + "\nfor " + who
 }
 
 // twoStrings reads two ssh strings (uint32 length, bytes).

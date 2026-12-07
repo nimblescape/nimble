@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -204,6 +205,10 @@ type AgentOptions struct {
 	// it in a process of its own: macOS remembers a Touch ID per process). nil: in this
 	// process.
 	KEK func(r Recipient, eph []byte, prompt, who string) ([]byte, error)
+	// Answer, if set, sees each request that would go to the upstream agent, with who sent
+	// it, and may answer it itself (nimble signs for the daily keys in the Secure Enclave);
+	// nil passes it on.
+	Answer func(msg []byte, who string) []byte
 	// Observe, if set, sees each request passed on to the upstream agent (a signature for
 	// an ssh login, sudo on a host) before it goes, with who sent it.
 	Observe func(msg []byte, who string)
@@ -235,12 +240,21 @@ func ServeAgent(client net.Conn, opt AgentOptions) error {
 			opt.Log(fmt.Sprintf(format, args...))
 		}
 	}
+	// who is asking: found once, and only for a request that may ask for Touch ID (a key
+	// agreement, a signature) — naming it can take a few looks at the process table
+	var whoOnce sync.Once
 	who := "a program here"
-	if opt.Peer != nil {
-		if w := opt.Peer(client); w != "" {
-			who = w
-		}
+	requester := func() string {
+		whoOnce.Do(func() {
+			if opt.Peer != nil {
+				if w := opt.Peer(client); w != "" {
+					who = w
+				}
+			}
+		})
+		return who
 	}
+	const signRequest = 13 // SSH_AGENTC_SIGN_REQUEST
 	for {
 		msg, err := readMessage(client)
 		if err != nil {
@@ -258,11 +272,18 @@ func ServeAgent(client net.Conn, opt AgentOptions) error {
 			case ext == AgentKeysExtension:
 				answer = agentKeysAnswer(opt)
 			case ext == AgentKEKExtension:
-				answer = agentKEKAnswer(rd, opt, who, logf)
+				answer = agentKEKAnswer(rd, opt, requester(), logf)
 			}
 		}
+		asker := "" // named for signatures only
+		if answer == nil && msg[0] == signRequest && (opt.Answer != nil || opt.Observe != nil) {
+			asker = requester()
+		}
+		if answer == nil && opt.Answer != nil {
+			answer = opt.Answer(msg, asker)
+		}
 		if answer == nil && opt.Observe != nil {
-			opt.Observe(msg, who)
+			opt.Observe(msg, asker)
 		}
 		if answer == nil { // not ours: the upstream agent answers
 			if up == nil && opt.Upstream != "" {
@@ -338,7 +359,7 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, 
 		run := opt.KEK
 		if run == nil {
 			run = func(r Recipient, eph []byte, prompt, who string) ([]byte, error) {
-				return localKEK(r, eph, prompt+" for "+who)
+				return localKEK(r, eph, prompt+"\nfor "+who)
 			}
 		}
 		var err error

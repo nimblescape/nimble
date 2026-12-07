@@ -21,6 +21,9 @@ func TokenKeys() ([]Key, error) { return nil, nil }
 // ECDH fails: tokens are a macOS feature.
 func ECDH(hash, peer []byte, prompt string) ([]byte, error) { return nil, errNotMac }
 
+// Sign fails: tokens are a macOS feature.
+func Sign(hash, msg []byte, prompt string) ([]byte, error) { return nil, errNotMac }
+
 // Supported reports whether this build can reach the tokens of macOS.
 const Supported = false
 

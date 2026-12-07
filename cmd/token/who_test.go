@@ -13,10 +13,10 @@ import (
 
 func TestDescribeArgs(t *testing.T) {
 	for args, want := range map[string]string{
-		"ssh swan": "swan (ssh)",
-		"/opt/homebrew/bin/ssh -t -o ControlPath=none debian@grizzly nimble update": "grizzly (ssh)",
-		"ssh -J swan -p 2222 -l debian grizzly":                                     "grizzly (ssh)",
-		"ssh -A -- htldvm":                                                          "htldvm (ssh)",
+		"ssh swan": "ssh to swan",
+		"/opt/homebrew/bin/ssh -t -o ControlPath=none debian@grizzly nimble update": "ssh to grizzly",
+		"ssh -J swan -p 2222 -l debian grizzly":                                     "ssh to grizzly",
+		"ssh -A -- htldvm":                                                          "ssh to htldvm",
 		"/Users/hs/.local/bin/nimble token run gh=GH_TOKEN -- gh mmc pull":          "gh",
 		"nimble token git-credential gh get":                                        "git",
 		"nimble token print gh":                                                     "nimble token print",
@@ -24,6 +24,39 @@ func TestDescribeArgs(t *testing.T) {
 	} {
 		if got := describeArgs(strings.Fields(args)); got != want {
 			t.Errorf("%q → %q, want %q", args, got, want)
+		}
+	}
+}
+
+// Where a requester was started: past shells and helpers to the first app, a nimble command
+// or another program.
+func TestOriginOf(t *testing.T) {
+	chain := func(procs ...proc) func(int) (proc, bool) { // pid 10, 11, … each the parent of the one before
+		return func(pid int) (proc, bool) {
+			if i := pid - 10; i >= 0 && i < len(procs) {
+				return procs[i], true
+			}
+			return proc{}, false
+		}
+	}
+	iterm := proc{ppid: 1, comm: "/Applications/iTerm.app/Contents/MacOS/iTerm2"}
+	for name, tc := range map[string]struct {
+		lookup func(int) (proc, bool)
+		want   string
+	}{
+		"a shell in iTerm": {chain(proc{ppid: 11, comm: "/bin/zsh"}, proc{ppid: 12, comm: "/usr/bin/login"}, iterm), "in iTerm"},
+		"git's helper, then git": {chain(proc{ppid: 11, comm: "/usr/libexec/git-core/git-remote-https"},
+			proc{ppid: 12, comm: "/usr/bin/git"}, proc{ppid: 13, comm: "-zsh"}, iterm), "in iTerm"},
+		"nimble update": {chain(proc{ppid: 11, comm: "/Users/x/.local/bin/nimble", args: []string{"nimble", "update", "swan"}}, iterm), "for nimble update"},
+		"nimble's own wrapper": {chain(proc{ppid: 11, comm: "/Users/x/.local/bin/nimble", args: []string{"nimble", "token", "run", "gh=GH_TOKEN", "--", "gh"}},
+			proc{ppid: 12, comm: "/bin/zsh"}, iterm), "in iTerm"},
+		"an editor": {chain(proc{ppid: 11, comm: "/bin/zsh"},
+			proc{ppid: 1, comm: "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)"}), "in Visual Studio Code"},
+		"tmux":    {chain(proc{ppid: 11, comm: "/bin/zsh"}, proc{ppid: 1, comm: "/opt/homebrew/bin/tmux"}), "in tmux"},
+		"nothing": {chain(proc{ppid: 1, comm: "/bin/zsh"}), ""},
+	} {
+		if got := originOf(10, tc.lookup); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 }
@@ -42,16 +75,16 @@ func TestSignRequest(t *testing.T) {
 	req := func(data []byte) []byte {
 		return append(append([]byte{13}, sshString(blob)...), append(sshString(data), 0, 0, 0, 0)...)
 	}
-	if got := signRequest(req(login), "swan (ssh)"); !strings.HasPrefix(got, "log in to swan as debian — the key SHA256:") {
+	if got := signRequest(req(login), "ssh to swan in iTerm"); !strings.HasPrefix(got, "log in as debian for ssh to swan in iTerm — the key SHA256:") {
 		t.Errorf("login: %q", got)
 	}
-	if got := signRequest(req([]byte("pam_rssh challenge")), "grizzly (ssh)"); !strings.HasPrefix(got, "grizzly asks for a signature (sudo there, or git over ssh)") {
+	if got := signRequest(req([]byte("pam_rssh challenge")), "ssh to grizzly for nimble update"); !strings.HasPrefix(got, "confirm sudo for ssh to grizzly for nimble update") {
 		t.Errorf("sudo: %q", got)
 	}
-	if got := signRequest(req(login), "git"); !strings.HasPrefix(got, "git logs in as debian") {
+	if got := signRequest(req(login), "git in iTerm"); !strings.HasPrefix(got, "log in as debian for git in iTerm") {
 		t.Errorf("local login: %q", got)
 	}
-	if signRequest([]byte{11}, "swan (ssh)") != "" || signRequest([]byte{13, 0, 0}, "x") != "" {
+	if signRequest([]byte{11}, "ssh to swan") != "" || signRequest([]byte{13, 0, 0}, "x") != "" {
 		t.Error("not a sign request, or a broken one, gives a line")
 	}
 }

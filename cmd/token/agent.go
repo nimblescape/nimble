@@ -102,19 +102,16 @@ func NewCmdAgent() *cobra.Command {
 				// a key agreement no grant answers runs in a process of its own, which asks for
 				// Touch ID anew; the dialog says what for and for whom
 				KEK: func(r seal.Recipient, eph []byte, prompt, who string) ([]byte, error) {
-					reason := prompt + " for " + who // the Touch ID dialog: "ctkcardtoken is trying to open token gh for git"
-					if r.Kind == seal.KindFIDO2 {    // the YubiKey's PIN is asked on this terminal
+					reason := prompt + "\nfor " + who // the Touch ID dialog: "open token gh", then "for git in iTerm"
+					if r.Kind == seal.KindFIDO2 {     // the YubiKey's PIN is asked on this terminal
 						return seal.LocalKEK(r, eph, reason)
 					}
 					return childKEK(r, eph, reason)
 				},
-				// the ssh logins and the signatures for sudo on a host that go to macOS's agent,
-				// whose dialog doesn't say who asks: the log does
-				Observe: func(msg []byte, who string) {
-					if line := signRequest(msg, who); line != "" {
-						log(line)
-					}
-				},
+				// the signatures for the daily keys in this Mac's Secure Enclave — ssh logins,
+				// sudo on a host — nimble makes itself, in a process of its own, its Touch ID
+				// dialog saying what for; every other key's go to macOS's agent (logged)
+				Answer: func(msg []byte, who string) []byte { return signFor(msg, who, log, enclaveSigner) },
 			}
 			nimble.Say("nimble agent at " + nimble.Tilde(socket))
 			if upstream != "" {

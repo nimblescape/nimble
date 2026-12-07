@@ -557,13 +557,27 @@ Nothing of this is run by hand: `nimble apply` (and `nimble update`) set it up o
 
 macOS remembers a Touch ID for a Secure Enclave key per process: a long-running agent, asked once, would be answered by the key without Touch ID from then on — after a lock, after the grant ran out. So the agent runs every key agreement that no grant answers in a process of its own (`nimble token kek`, hidden), which asks for Touch ID anew and ends. The grants are the only reuse.
 
-**Who is asking.** On its own, the Touch ID dialog of macOS for these keys says only "ctkcardtoken needs to authenticate": not which key, not who asks, not what for. For a sealed token nimble puts the reason into the dialog itself: every key agreement uses a new authentication context (`LAContext`) whose `localizedReason` is "open token gh for git" (or "open token gh for swan (ssh)"), invalidated right after. macOS shows it below its own words, after an empty line: "ctkcardtoken is trying to", then "open token gh for git." — the period is part of macOS's wording. The signatures for ssh logins and sudo are made by macOS's own agent, whose dialog nimble can't word. For every key use it sees, the agent writes a line into its log (`~/.nimble/cache/agent/agent.log`):
+**Who is asking.** On its own, the Touch ID dialog of macOS for these keys says only "ctkcardtoken needs to authenticate": not which key, not who asks, not what for. So nimble puts the reason into the dialog itself — for every key use, of a token and of the daily key: it uses a new authentication context (`LAContext`) whose `localizedReason` says what and, on a line of its own, who asks, invalidated right after. macOS shows it below its own words, after an empty line (the period is part of macOS's wording):
 
-- a sealed token: `request: open token gh for git`, `request: open token gh for swan (ssh)` — the name of the token is what the requester says;
-- an ssh login: `log in to swan as debian — the daily key ssh`;
-- any other signature through an ssh session: `swan asks for a signature (sudo there, or git over ssh) — the daily key ssh` (pam_rssh's sudo confirmation comes this way).
+```text
+ctkcardtoken is trying to
 
-Who is the process at the other end of the agent's socket (`LOCAL_PEERPID`): for an ssh session the local `ssh` and its host, for a forwarded request the session it came through; for `nimble token run … -- gh` the command; for git's credential helper `git`. A request answered within a grant is logged as such (`answered within the grant: …`).
+open token gh
+for git in iTerm.
+```
+
+Who asks is the program and where it was started: the first app up its parent processes ("in iTerm", "in Visual Studio Code", "in claude"), a nimble command ("for nimble update"), else the first program that isn't a shell or a helper ("in tmux"). For a request through an ssh session it is that `ssh` ("for ssh to swan in iTerm"); a key nimble uses itself, not through the agent, names nimble's own command ("for nimble token print in iTerm").
+
+**Signatures with the daily key.** The agent also makes the ssh signatures for the daily keys in this Mac's Secure Enclave itself, instead of passing them to macOS's ssh-agent: ssh logins, and pam_rssh's sudo confirmation through a forwarded agent. Its dialog then says what for and who asks — "log in as debian / for ssh to swan in iTerm", "confirm sudo / for ssh to swan in iTerm" (any signature through an ssh session that isn't a login: git over ssh would read the same) — and, as for tokens, each signature is made in a process of its own (`nimble token sign`, hidden), which asks for Touch ID anew. Signatures get no grant: every login and every sudo asks. The agent takes a request only if its key is an `sk-ecdsa-sha2-nistp256@openssh.com` key (the daily key's type) whose public key is a key of this Mac's Secure Enclave; the YubiKey backups (`sk-ssh-ed25519`) and every other key go to macOS's agent as before. The signature is OpenSSH's for security keys (PROTOCOL.u2f): ECDSA over the hash of the application, the flags (user present and verified), the counter and the hash of the data. A test logs in to a local sshd that way. The private key never leaves the Secure Enclave, either way.
+
+For every key use it sees, the agent writes a line into its log (`~/.nimble/cache/agent/agent.log`):
+
+- a sealed token: `request: open token gh for git in iTerm`, `request: open token gh for ssh to swan in iTerm` — the name of the token is what the requester says;
+- an ssh login: `signed: log in as debian for ssh to swan in iTerm — the daily key ssh`;
+- any other signature through an ssh session: `signed: confirm sudo for ssh to swan in iTerm — the daily key ssh` (pam_rssh's sudo confirmation comes this way);
+- a signature with another key: `… (macOS's agent signs)`.
+
+The agent finds who asks from the process at the other end of its socket (`LOCAL_PEERPID`) and its parents, only for a request that may ask for Touch ID. A request answered within a grant is logged as such (`answered within the grant: …`).
 
 **Programs, from the token's labels** — on the Mac and on every host:
 

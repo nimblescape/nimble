@@ -27,4 +27,7 @@ func TestAuthContext(t *testing.T) {
 	if _, err := ECDH(hash, peer.PublicKey().Bytes(), "open token test for nobody"); !errors.Is(err, ErrNoKey) {
 		t.Fatalf("a key that isn't here: %v", err)
 	}
+	if _, err := Sign(hash, []byte("data"), "log in to nowhere as nobody"); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("signing with a key that isn't here: %v", err)
+	}
 }

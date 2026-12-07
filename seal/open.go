@@ -42,6 +42,21 @@ func (t *Token) Open() ([]byte, error) {
 	return t.open(append(openers, localOpeners()...))
 }
 
+// Requester, if set, names who asks — the program and what started it, "nimble token print
+// in iTerm" — for the Touch ID dialog of a key used here; an agent names who asked it
+// itself. nimble sets it.
+var Requester func() string
+
+// localReason is a reason for a key used here: what, then on a line of its own who asks.
+func localReason(what string) string {
+	if Requester != nil {
+		if who := Requester(); who != "" {
+			return what + "\nfor " + who
+		}
+	}
+	return what
+}
+
 // errRefused marks an answer of a nimble agent that tried the key and failed (Touch ID
 // cancelled, say): the key isn't tried again here, which would only ask a second time.
 var errRefused = errors.New("refused")
@@ -51,16 +66,24 @@ func (t *Token) open(openers []opener) ([]byte, error) {
 		return t.openClear()
 	}
 	var errs []error
-	// the Touch ID dialog's reason, after macOS's "ctkcardtoken is trying to": a verb phrase;
-	// an agent adds "for <who asks>"
+	// the Touch ID dialog's reason, after macOS's "ctkcardtoken is trying to": a verb phrase,
+	// then who asks — an agent adds that itself, a key here takes Requester's
 	prompt := "open token " + t.Name
+	var local string
 	refused := map[string]bool{} // recipients an agent tried and failed with
 	for _, o := range openers {
 		for _, s := range t.stanzas {
 			if refused[string(s.Recipient.Public)] || !o.has(s.Recipient) {
 				continue
 			}
-			kek, err := o.kek(s.Recipient, s.Ephemeral, prompt)
+			p := prompt
+			if _, viaAgent := o.(*agentOpener); !viaAgent {
+				if local == "" {
+					local = localReason(prompt)
+				}
+				p = local
+			}
+			kek, err := o.kek(s.Recipient, s.Ephemeral, p)
 			if err != nil {
 				if errors.Is(err, errRefused) {
 					refused[string(s.Recipient.Public)] = true
@@ -122,7 +145,7 @@ func Probe(r Recipient) error {
 	if err != nil {
 		return err
 	}
-	got, err := localKEK(r, eph.PublicKey().Bytes(), "test the sealing key "+r.Name)
+	got, err := localKEK(r, eph.PublicKey().Bytes(), localReason("test the sealing key "+r.Name))
 	if err != nil {
 		return err
 	}
