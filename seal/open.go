@@ -51,7 +51,9 @@ func (t *Token) open(openers []opener) ([]byte, error) {
 		return t.openClear()
 	}
 	var errs []error
-	prompt := "token " + t.Name  // the Touch ID dialog's reason; an agent adds "for <who asks>"
+	// the Touch ID dialog's reason, after macOS's "ctkcardtoken is trying to": a verb phrase;
+	// an agent adds "for <who asks>"
+	prompt := "open token " + t.Name
 	refused := map[string]bool{} // recipients an agent tried and failed with
 	for _, o := range openers {
 		for _, s := range t.stanzas {
