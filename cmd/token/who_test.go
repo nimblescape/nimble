@@ -12,7 +12,9 @@ import (
 )
 
 func TestDescribeArgs(t *testing.T) {
+	t.Setenv("NIMBLE_HOME", t.TempDir()) // no hosts: a shared connection's host stays unknown
 	for args, want := range map[string]string{
+		"ssh: /Users/hs/.ssh/cm-dedd067e428b5b55a1f22a0327eed98abc0fa624 [mux]": "ssh",
 		"ssh swan": "ssh to swan",
 		"/opt/homebrew/bin/ssh -t -o ControlPath=none debian@grizzly nimble update": "ssh to grizzly",
 		"ssh -J swan -p 2222 -l debian grizzly":                                     "ssh to grizzly",
@@ -52,6 +54,8 @@ func TestOriginOf(t *testing.T) {
 			proc{ppid: 12, comm: "/bin/zsh"}, iterm), "in iTerm"},
 		"an editor": {chain(proc{ppid: 11, comm: "/bin/zsh"},
 			proc{ppid: 1, comm: "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)"}), "in Visual Studio Code"},
+		"iTerm's shell server": {chain(proc{ppid: 11, comm: "/bin/zsh"}, proc{ppid: 12, comm: "/usr/bin/login"},
+			proc{ppid: 1, comm: "/Users/hs/Library/Application Support/iTerm2/iTermServer-3.7.9"}), "in iTerm2"},
 		"tmux":    {chain(proc{ppid: 11, comm: "/bin/zsh"}, proc{ppid: 1, comm: "/opt/homebrew/bin/tmux"}), "in tmux"},
 		"nothing": {chain(proc{ppid: 1, comm: "/bin/zsh"}), ""},
 	} {

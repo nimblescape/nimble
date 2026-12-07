@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 )
@@ -107,11 +109,17 @@ func originOf(pid int, lookup func(int) (proc, bool)) string {
 }
 
 // appName is the macOS app an executable belongs to: the first folder of its path that ends
-// in .app ("/Applications/iTerm.app/Contents/MacOS/iTerm2": iTerm), "" for none.
+// in .app ("/Applications/iTerm.app/Contents/MacOS/iTerm2": iTerm), or the app whose support
+// folder it is in ("~/Library/Application Support/iTerm2/iTermServer-3.7.9", the server
+// iTerm runs its shells under: iTerm2); "" for none.
 func appName(path string) string {
-	for _, part := range strings.Split(path, "/") {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
 		if name, ok := strings.CutSuffix(part, ".app"); ok && name != "" {
 			return name
+		}
+		if part == "Application Support" && i > 0 && parts[i-1] == "Library" && i+2 < len(parts) {
+			return parts[i+1]
 		}
 	}
 	return ""
@@ -128,6 +136,11 @@ func describeArgs(args []string) string {
 			return "ssh to " + h
 		}
 		return "ssh"
+	case prog == "ssh:" && len(args) > 1: // a shared connection's process: "ssh: <control path> [mux]"
+		if h := muxHost(args[1]); h != "" {
+			return "ssh to " + h
+		}
+		return "ssh"
 	case prog == "nimble" && len(args) > 2 && args[1] == "token" && args[2] == "run":
 		for i, a := range args {
 			if a == "--" && i+1 < len(args) {
@@ -141,6 +154,43 @@ func describeArgs(args []string) string {
 		return "nimble " + args[1] + " " + args[2]
 	}
 	return prog
+}
+
+// muxHosts remembers which host a shared connection's control path belongs to.
+var muxHosts struct {
+	sync.Mutex
+	m map[string]string
+}
+
+// muxHost is the host whose shared ssh connection (ControlMaster) uses the control path
+// path. The path is a hash of host, user and port (ssh/defaults: cm-%C), so it is compared
+// with the one ssh -G gives each host in hosts/. "" if none matches.
+func muxHost(path string) string {
+	muxHosts.Lock()
+	defer muxHosts.Unlock()
+	if h, ok := muxHosts.m[path]; ok {
+		return h
+	}
+	if muxHosts.m == nil {
+		muxHosts.m = map[string]string{}
+	}
+	hs, _ := config.Hosts()
+	for _, h := range hs {
+		if h.Workstation() || h.Address == "" {
+			continue
+		}
+		out, err := exec.Command("ssh", "-G", h.Name).Output()
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(out), "\n") {
+			if p, ok := strings.CutPrefix(l, "controlpath "); ok && p == path {
+				muxHosts.m[path] = h.Name
+				return h.Name
+			}
+		}
+	}
+	return ""
 }
 
 // sshHost is the destination of an ssh command line: its first argument that is neither an
