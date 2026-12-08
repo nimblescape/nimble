@@ -85,6 +85,11 @@ func TestTokenUses(t *testing.T) {
 	if !strings.Contains(string(out), "real gh, GH_TOKEN=sealed-secret") {
 		t.Errorf("through the program: %q", out)
 	}
+	// Tab completion goes to the real one without the token
+	out, _ = exec.Command("sh", "-c", "PATH="+local+":"+bin+":/usr/bin:/bin; gh __complete re").Output()
+	if !strings.Contains(string(out), "real gh, GH_TOKEN=none") {
+		t.Errorf("completion through the program: %q", out)
+	}
 
 	hosts := gitHosts(ts)
 	if hosts["github.com"] != "gh" || hosts["gist.github.com"] != "gh" || len(hosts) != 2 {
