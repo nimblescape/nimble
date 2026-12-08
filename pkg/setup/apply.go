@@ -130,6 +130,11 @@ func Apply(o Options) error {
 	if Darwin() {
 		itermSettings()
 	}
+	// after the tools: a token's program (its labels command and env) gets its stand-in in
+	// ~/.local/bin once it is installed
+	if err := TokenShims(); err != nil {
+		nimble.Warn("programs of the sealed tokens: " + err.Error())
+	}
 	before := binStamp()
 	if err := SelfBuild(); err != nil { // a development checkout (NIMBLE_SRC); otherwise nothing
 		return err

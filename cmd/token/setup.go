@@ -65,7 +65,14 @@ func Setup() error {
 			return err
 		}
 	}
-	return importGh()
+	if err := importGh(); err != nil {
+		return err
+	}
+	// the programs and git helpers of every sealed token, also ones sealed earlier
+	if err := setup.TokenShims(); err != nil {
+		return err
+	}
+	return setup.GitHelpers()
 }
 
 // thisMacSeals reports whether a registered sealing key is in this Mac's Secure Enclave.
@@ -170,7 +177,7 @@ func importGh() error {
 	} else {
 		nimble.Say("gh logged out of github.com: its token is only sealed now")
 	}
-	if err := setup.WriteAliases(); err != nil { // the gh function
+	if err := setup.TokenShims(); err != nil { // gh with the token, for every caller
 		return err
 	}
 	if err := setup.GitHelpers(); err != nil { // git's credential helper

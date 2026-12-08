@@ -581,10 +581,10 @@ The agent finds who asks from the process at the other end of its socket (`LOCAL
 
 **Programs, from the token's labels** — on the Mac and on every host:
 
-- `command` and `env`: a shell function in the alias file runs the command with the token in the variable, `gh() { command nimble token run gh=GH_TOKEN -- gh "$@"; }`. The secret lives in that one process's environment, not in the shell's.
+- `command` and `env`: a program of nimble's in `~/.local/bin`, which comes first in every shell's PATH, interactive or not, stands in for the command: `exec nimble token run gh=GH_TOKEN -- /opt/homebrew/bin/gh "$@"` (the real one by its full path). So every caller gets the token — the terminal, scripts, editors, Claude Code. The secret lives in that one process's environment, not in the shell's. apply writes it once the command is installed and removes it with the token; a file in `~/.local/bin` that nimble didn't write is left alone (with a warning).
 - `git`: hosts joined by `+` (a label has no commas). For each, `~/.gitconfig` gets a credential helper that is the only one for that host: `nimble token git-credential <name>`, which answers git with the token (and the label `user` as the name). It goes again when the token goes.
 
-**On a host:** its snapshot brings the sealed tokens, so apply sets the same functions and git helpers up there; the tokens open through the agent forwarded from the Mac, with Touch ID on the Mac — within the grant, not even that. Once a sealed token stands in for gh (label `command=gh`), apply logs gh out on the host: its login was a token in clear text in `~/.config/gh/hosts.yml`. A host that isn't reached through the agent (no ssh login from the Mac) opens nothing: the functions then say that no key reaches the token.
+**On a host:** its snapshot brings the sealed tokens, so apply sets the same programs in `~/.local/bin` and git helpers up there; the tokens open through the agent forwarded from the Mac, with Touch ID on the Mac — within the grant, not even that. Once a sealed token stands in for gh (label `command=gh`), apply logs gh out on the host: its login was a token in clear text in `~/.config/gh/hosts.yml`. A host that isn't reached through the agent (no ssh login from the Mac) opens nothing: the programs then say that no key reaches the token.
 
 ### nimble agent
 
@@ -668,7 +668,8 @@ Both take host names or `all`; they then run on the hosts over SSH.
 | `~/.nimble/cache/host` | hosts | this machine's name in `hosts/` (from `--as`) |
 | `~/.nimble/cache/ssh_config`, the include in `~/.ssh/config` | workstation | ssh config for the hosts |
 | `~/.nimble/cache/ssh_config`, the include in `~/.ssh/config` | hosts with `reach` | ssh entries for the hosts it reaches (no keys) |
-| `~/.nimble/cache/aliases.sh` | all | the `nimble` function, directory aliases, `<host>` alone runs `ssh <host>`, the functions of the sealed tokens (`gh`); loaded by `~/.zshrc` and `~/.bashrc` |
+| `~/.nimble/cache/aliases.sh` | all | the `nimble` function, directory aliases, `<host>` alone runs `ssh <host>`; loaded by `~/.zshrc` and `~/.bashrc` |
+| `~/.local/bin/<command>` (`gh`) | all, with a token's `command` and `env` labels | the command with its sealed token, for every caller |
 | `~/Library/LaunchAgents/com.nimblescape.nimble.agent.plist`, `~/.nimble/cache/agent/` (socket, log) | Mac | `nimble agent`, run by launchd |
 | `credential.https://<host>.helper` in `~/.gitconfig` | all, with a token's `git` label | git's password from the sealed token |
 | `personal/aliases.yaml` | config repo | directory aliases (`nimble alias`) |

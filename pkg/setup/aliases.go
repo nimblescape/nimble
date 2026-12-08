@@ -29,7 +29,7 @@ func WriteAliases() error {
 		return err
 	}
 	file := nimble.CacheDir(AliasesFile)
-	want := aliasesScript(dirs, nimble.ReadTrim(nimble.CacheDir("ssh_config"))) + tokenFunctions(tokenUses(tokens()))
+	want := aliasesScript(dirs, nimble.ReadTrim(nimble.CacheDir("ssh_config")))
 	if nimble.ReadTrim(file) == strings.TrimSpace(want) {
 		return nil
 	}

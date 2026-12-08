@@ -48,16 +48,44 @@ func TestTokenUses(t *testing.T) {
 	if len(ts) != 3 {
 		t.Fatalf("sealed tokens: %d", len(ts))
 	}
-	fns := tokenFunctions(tokenUses(ts))
-	for _, w := range []string{`gh() { command nimble token run gh=GH_TOKEN -- gh "$@"; }`,
-		`terraform() { command nimble token run cherry=CHERRY_AUTH_TOKEN -- terraform "$@"; }`} {
-		if !strings.Contains(fns, w) {
-			t.Errorf("missing %q in\n%s", w, fns)
-		}
+	uses := tokenUses(ts)
+	if len(uses) != 2 || uses[0].command != "gh" || strings.Join(uses[0].vars, " ") != "gh=GH_TOKEN" ||
+		uses[1].command != "terraform" || strings.Join(uses[1].vars, " ") != "cherry=CHERRY_AUTH_TOKEN" {
+		t.Errorf("uses (bad labels make none): %+v", uses)
 	}
-	if strings.Contains(fns, "a/b") || strings.Contains(fns, "lower") {
-		t.Errorf("bad labels made a function:\n%s", fns)
+
+	// the programs in ~/.local/bin: one for an installed command (gh), none for a missing one
+	// (terraform), a program of its own left alone, a stale one of nimble's removed
+	bin, local := filepath.Join(home, "bin"), filepath.Join(home, ".local", "bin")
+	os.MkdirAll(bin, 0o755)
+	os.MkdirAll(local, 0o755)
+	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"real gh, GH_TOKEN=${GH_TOKEN:-none}\"\n"), 0o755)
+	os.WriteFile(filepath.Join(local, "old"), []byte("#!/bin/sh\n"+shimMark+" (nimble token run)\n"), 0o755)
+	os.WriteFile(filepath.Join(local, "mine"), []byte("#!/bin/sh\necho mine\n"), 0o755)
+	t.Setenv("PATH", local+":"+bin+":/usr/bin:/bin")
+	if err := TokenShims(); err != nil {
+		t.Fatal(err)
 	}
+	s, _ := os.ReadFile(filepath.Join(local, "gh"))
+	if !strings.Contains(string(s), "token run gh=GH_TOKEN -- '"+filepath.Join(bin, "gh")+"' \"$@\"") {
+		t.Errorf("gh's program:\n%s", s)
+	}
+	if fi, err := os.Stat(filepath.Join(local, "gh")); err != nil || fi.Mode()&0o111 == 0 {
+		t.Error("gh's program isn't executable")
+	}
+	if nimbleExists(filepath.Join(local, "terraform")) || nimbleExists(filepath.Join(local, "old")) || !nimbleExists(filepath.Join(local, "mine")) {
+		t.Error("terraform written, a stale program kept, or a program of its own removed")
+	}
+	if realCommand("gh") != filepath.Join(bin, "gh") {
+		t.Errorf("the real gh: %s", realCommand("gh"))
+	}
+	// the program runs the real one through nimble token run: a stand-in nimble shows it
+	os.WriteFile(filepath.Join(local, "nimble"), []byte("#!/bin/sh\n# stand-in: token run <name>=<VAR> -- <cmd> args\nshift 2; v=${1#*=}; shift 2; export \"$v=sealed-secret\"; exec \"$@\"\n"), 0o755)
+	out, _ := exec.Command("sh", "-c", "PATH="+local+":"+bin+":/usr/bin:/bin; gh auth status").Output()
+	if !strings.Contains(string(out), "real gh, GH_TOKEN=sealed-secret") {
+		t.Errorf("through the program: %q", out)
+	}
+
 	hosts := gitHosts(ts)
 	if hosts["github.com"] != "gh" || hosts["gist.github.com"] != "gh" || len(hosts) != 2 {
 		t.Errorf("git hosts: %v", hosts)
@@ -145,3 +173,5 @@ func TestAgentSetup(t *testing.T) {
 		t.Errorf("with the socket: %s", got)
 	}
 }
+
+func nimbleExists(p string) bool { _, err := os.Stat(p); return err == nil }
