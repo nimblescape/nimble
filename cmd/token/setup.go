@@ -195,10 +195,11 @@ func importGh() error {
 
 func newGitCredential() *cobra.Command {
 	return &cobra.Command{
-		Use:    "git-credential <name> [get|store|erase]",
-		Short:  "git's credential helper: the password for a host of the token's git label",
-		Hidden: true, // nimble apply puts it into ~/.gitconfig
-		Args:   cobra.RangeArgs(1, 2),
+		Use:         "git-credential <name> [get|store|erase]",
+		Short:       "git's credential helper: the password for a host of the token's git label",
+		Hidden:      true, // nimble apply puts it into ~/.gitconfig
+		Annotations: nimble.ForPrograms(),
+		Args:        cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			action := "get"
 			if len(args) > 1 {

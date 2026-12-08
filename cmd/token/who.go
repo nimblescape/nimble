@@ -108,17 +108,27 @@ func originOf(pid int, lookup func(int) (proc, bool)) string {
 	return ""
 }
 
-// appName is the macOS app an executable belongs to: the first folder of its path that ends
-// in .app ("/Applications/iTerm.app/Contents/MacOS/iTerm2": iTerm), or the app whose support
-// folder it is in ("~/Library/Application Support/iTerm2/iTermServer-3.7.9", the server
-// iTerm runs its shells under: iTerm2); "" for none.
+// appName is the macOS app an executable belongs to: the outermost folder of its path that
+// ends in .app, when the executable is an app's own program, in Contents/MacOS — of the app
+// or of a helper app inside it ("/Applications/iTerm.app/Contents/MacOS/iTerm2": iTerm). A
+// command-line tool an app ships isn't the app: /usr/bin/git runs
+// "/Applications/Xcode.app/Contents/Developer/usr/bin/git", git for whoever called it. Or
+// the app whose support folder it is in ("~/Library/Application Support/iTerm2/
+// iTermServer-3.7.9", the server iTerm runs its shells under: iTerm2); "" for none.
 func appName(path string) string {
 	parts := strings.Split(path, "/")
+	outer := ""
 	for i, part := range parts {
 		if name, ok := strings.CutSuffix(part, ".app"); ok && name != "" {
-			return name
+			if outer == "" {
+				outer = name
+			}
+			if i+3 < len(parts) && parts[i+1] == "Contents" && parts[i+2] == "MacOS" {
+				return outer
+			}
+			continue
 		}
-		if part == "Application Support" && i > 0 && parts[i-1] == "Library" && i+2 < len(parts) {
+		if outer == "" && part == "Application Support" && i > 0 && parts[i-1] == "Library" && i+2 < len(parts) {
 			return parts[i+1]
 		}
 	}

@@ -23,8 +23,9 @@ func AgentSocket() string { return nimble.CacheDir("agent", "agent.sock") }
 func NewCmdAgent() *cobra.Command {
 	var socket string
 	cmd := &cobra.Command{
-		Use:   "agent",
-		Short: "An ssh agent that also opens sealed tokens for the machines you ssh to",
+		Use:         "agent",
+		Annotations: nimble.ForPrograms(), // launchd runs it
+		Short:       "An ssh agent that also opens sealed tokens for the machines you ssh to",
 		Long: heredoc.Doc(`
 			Run an ssh agent in front of the one in SSH_AUTH_SOCK: it passes every ssh request
 			(logins, sudo on the hosts) to that agent, and it answers requests to open a sealed

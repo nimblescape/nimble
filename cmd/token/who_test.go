@@ -49,7 +49,11 @@ func TestOriginOf(t *testing.T) {
 		"a shell in iTerm": {chain(proc{ppid: 11, comm: "/bin/zsh"}, proc{ppid: 12, comm: "/usr/bin/login"}, iterm), "in iTerm"},
 		"git's helper, then git": {chain(proc{ppid: 11, comm: "/usr/libexec/git-core/git-remote-https"},
 			proc{ppid: 12, comm: "/usr/bin/git"}, proc{ppid: 13, comm: "-zsh"}, iterm), "in iTerm"},
-		"nimble update": {chain(proc{ppid: 11, comm: "/Users/x/.local/bin/nimble", args: []string{"nimble", "update", "swan"}}, iterm), "for nimble update"},
+		"Xcode's git (what /usr/bin/git runs) isn't Xcode": {chain(
+			proc{ppid: 11, comm: "/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git-remote-https"},
+			proc{ppid: 12, comm: "/Applications/Xcode.app/Contents/Developer/usr/bin/git"}, proc{ppid: 13, comm: "-zsh"}, iterm), "in iTerm"},
+		"a tool an app ships": {chain(proc{ppid: 11, comm: "/Applications/Docker.app/Contents/Resources/bin/docker"}, iterm), "in docker"},
+		"nimble update":       {chain(proc{ppid: 11, comm: "/Users/x/.local/bin/nimble", args: []string{"nimble", "update", "swan"}}, iterm), "for nimble update"},
 		"nimble's own wrapper": {chain(proc{ppid: 11, comm: "/Users/x/.local/bin/nimble", args: []string{"nimble", "token", "run", "gh=GH_TOKEN", "--", "gh"}},
 			proc{ppid: 12, comm: "/bin/zsh"}, iterm), "in iTerm"},
 		"an editor": {chain(proc{ppid: 11, comm: "/bin/zsh"},

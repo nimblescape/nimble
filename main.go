@@ -43,10 +43,11 @@ func main() {
 }
 
 // remind reports whether to warn about unpublished changes after a command: after every
-// one, except shell completion (the shell parses its output), help, and nimble changes
-// (it ends with the same warning).
+// one, except shell completion (the shell parses its output), help, nimble changes (it ends
+// with the same warning), and the commands that programs run (git's credential helper, the
+// agent and its children).
 func remind(c *cobra.Command) bool {
-	if c == nil {
+	if c == nil || nimble.IsForPrograms(c.Annotations) {
 		return false
 	}
 	switch c.Name() {

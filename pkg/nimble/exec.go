@@ -18,6 +18,16 @@ func Say(msg string) { stopSpinner(); fmt.Printf("%s %s\n", Bold("==>"), msg) }
 // Warn prints a warning on stderr.
 func Warn(msg string) { stopSpinner(); fmt.Fprintf(os.Stderr, "%s %s\n", Yellow("warning:"), msg) }
 
+// ForPrograms annotates a command that programs run, not people: git's credential helper,
+// the agent and its children. No reminder of unpublished changes follows it (git would show
+// it twice at every pull from GitHub).
+func ForPrograms() map[string]string { return map[string]string{forPrograms: "yes"} }
+
+const forPrograms = "nimble.forPrograms"
+
+// IsForPrograms reports whether a command's annotations are ForPrograms'.
+func IsForPrograms(annotations map[string]string) bool { return annotations[forPrograms] == "yes" }
+
 // Cmd describes a command to run.
 type Cmd struct {
 	Name  string

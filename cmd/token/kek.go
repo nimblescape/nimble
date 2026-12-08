@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
@@ -45,10 +46,11 @@ func parseKEKRequest(in string) (seal.Recipient, []byte, string, error) {
 
 func newKEK() *cobra.Command {
 	return &cobra.Command{
-		Use:    "kek",
-		Short:  "Run one key agreement for nimble agent, in a process of its own",
-		Hidden: true,
-		Args:   cobra.NoArgs,
+		Use:         "kek",
+		Short:       "Run one key agreement for nimble agent, in a process of its own",
+		Hidden:      true,
+		Annotations: nimble.ForPrograms(),
+		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sc := bufio.NewScanner(os.Stdin)
 			var b strings.Builder

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
@@ -84,10 +85,11 @@ func signRequestLines(point, msg []byte, reason string) string {
 
 func newSign() *cobra.Command {
 	return &cobra.Command{
-		Use:    "sign",
-		Short:  "Sign one ssh request with a daily key for nimble agent, in a process of its own",
-		Hidden: true,
-		Args:   cobra.NoArgs,
+		Use:         "sign",
+		Short:       "Sign one ssh request with a daily key for nimble agent, in a process of its own",
+		Hidden:      true,
+		Annotations: nimble.ForPrograms(),
+		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sc := bufio.NewScanner(os.Stdin)
 			sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
