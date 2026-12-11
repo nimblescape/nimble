@@ -2,7 +2,6 @@ package seal
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"errors"
 	"fmt"
 	"net"
@@ -17,7 +16,7 @@ func TestGrants(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	slice := 15 * time.Minute
 	g := &Grants{Slice: func() time.Duration { return slice }, now: func() time.Time { return now }}
-	k1, k2 := grantKey("enclave", []byte("pub"), []byte("h"), []byte("eph1")), grantKey("enclave", []byte("pub"), []byte("h"), []byte("eph2"))
+	k1, k2 := grantKey("enclave", []byte("pub"), []byte("h"), []byte("enc1")), grantKey("enclave", []byte("pub"), []byte("h"), []byte("enc2"))
 	if k1 == k2 {
 		t.Fatal("two tokens share a grant")
 	}
@@ -71,7 +70,7 @@ func TestAgentGrant(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	ka, a := newKey(t, "enclave/mac-a")
-	soft := &softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}
+	soft := &softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}
 	saved := localOpeners
 	localOpeners = func() []opener { return []opener{soft} }
 	defer func() { localOpeners = saved }()
@@ -115,13 +114,13 @@ func TestAgentRefusalNotRetried(t *testing.T) {
 	defer os.RemoveAll(dir)
 	ka, a := newKey(t, "enclave/mac-a")
 	saved := localOpeners
-	localOpeners = func() []opener { return []opener{refusing{&softOpener{keys: map[string]*ecdh.PrivateKey{"x": ka}}}} }
+	localOpeners = func() []opener { return []opener{refusing{&softOpener{keys: map[string]softKey{"x": ka}}}} }
 	defer func() { localOpeners = saved }()
 	sock := filepath.Join(dir, "agent.sock")
 	serve(t, sock, AgentOptions{Upstream: upstream(t, dir)})
 
 	tok, _ := Seal("cherry", nil, []byte("s3cret"), []Recipient{a})
-	local := &softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}
+	local := &softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}
 	_, err = tok.open([]opener{&agentOpener{socket: sock}, local})
 	if err == nil || !errors.Is(err, ErrNoKey) || local.calls != 0 {
 		t.Fatalf("after the agent's refusal: err %v, local asked %d times", err, local.calls)
@@ -137,7 +136,7 @@ func TestAgentHooks(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	ka, a := newKey(t, "enclave/mac-a")
-	soft := &softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}
+	soft := &softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}
 	saved := localOpeners
 	localOpeners = func() []opener { return []opener{soft} } // the agent offers the key; KEK runs it
 	defer func() { localOpeners = saved }()
@@ -147,9 +146,9 @@ func TestAgentHooks(t *testing.T) {
 	serve(t, sock, AgentOptions{Upstream: upstream(t, dir),
 		Log:  func(s string) { log = append(log, s) },
 		Peer: func(net.Conn) string { return "swan (ssh)" },
-		KEK: func(r Recipient, eph []byte, prompt, who string) ([]byte, error) {
+		KEK: func(r Recipient, enc []byte, prompt, who string) ([]byte, error) {
 			asked = append(asked, who)
-			return soft.kek(r, eph, prompt)
+			return soft.kek(r, enc, prompt)
 		},
 		Observe: func(msg []byte, who string) { observed = append(observed, fmt.Sprintf("%d from %s", msg[0], who)) },
 	})

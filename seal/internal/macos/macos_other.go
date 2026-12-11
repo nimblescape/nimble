@@ -6,20 +6,16 @@ import "errors"
 
 // Key is a private key on a token (macOS only).
 type Key struct {
-	Label       string
-	Hash        []byte
-	Token       string
-	Public      []byte
-	KeyExchange bool
+	Label  string
+	Hash   []byte
+	Token  string
+	Public []byte
 }
 
 var errNotMac = errors.New("token keys need macOS")
 
 // TokenKeys lists nothing: tokens are a macOS feature.
 func TokenKeys() ([]Key, error) { return nil, nil }
-
-// ECDH fails: tokens are a macOS feature.
-func ECDH(hash, peer []byte, prompt string) ([]byte, error) { return nil, errNotMac }
 
 // Sign fails: tokens are a macOS feature.
 func Sign(hash, msg []byte, prompt string) ([]byte, error) { return nil, errNotMac }

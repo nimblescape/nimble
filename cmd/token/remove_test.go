@@ -1,8 +1,7 @@
 package token
 
 import (
-	"crypto/ecdh"
-	"crypto/rand"
+	"crypto/hpke"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +27,7 @@ func TestRemoveCleansUp(t *testing.T) {
 	os.MkdirAll(bin, 0o755)
 	for _, cmd := range []string{"gh", "glab"} {
 		os.WriteFile(filepath.Join(bin, cmd), []byte("#!/bin/sh\necho real\n"), 0o755)
-		k, err := ecdh.P256().GenerateKey(rand.Reader)
+		k, err := hpke.MLKEM1024P384().GenerateKey()
 		if err != nil {
 			t.Fatal(err)
 		}

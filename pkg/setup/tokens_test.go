@@ -1,8 +1,7 @@
 package setup
 
 import (
-	"crypto/ecdh"
-	"crypto/rand"
+	"crypto/hpke"
 	"net"
 	"os"
 	"os/exec"
@@ -17,7 +16,7 @@ import (
 // sealTo writes a sealed token into dir, for a throwaway key.
 func sealTo(t *testing.T, dir, name string, labels seal.Labels) {
 	t.Helper()
-	k, err := ecdh.P256().GenerateKey(rand.Reader)
+	k, err := hpke.MLKEM1024P384().GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}

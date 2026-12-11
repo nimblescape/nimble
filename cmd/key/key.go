@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -466,11 +465,11 @@ func postQuantumKey(label, machine string) bool {
 		nimble.Warn("post-quantum key: " + err.Error() + " — left as it is")
 		return false
 	default:
-		if v := macOSMajor(); v < 26 {
+		if v := seal.MacOSMajor(); v < 26 {
 			nimble.Step("no post-quantum key: it needs macOS 26 or later (this Mac: " + nimble.Output("sw_vers", "-productVersion") + ")")
 			return false
 		}
-		h, err := seal.BuildHelper(nimble.CacheDir("enclave-helper"))
+		h, err := seal.EnclaveHelper()
 		if err != nil {
 			nimble.Warn("no post-quantum key: the enclave helper didn't build (xcode-select --install): " + err.Error())
 			return false
@@ -491,13 +490,6 @@ func postQuantumKey(label, machine string) bool {
 		return false
 	}
 	return added
-}
-
-// macOSMajor is the major version of macOS (0 if unknown).
-func macOSMajor() int {
-	v, _, _ := strings.Cut(nimble.Output("sw_vers", "-productVersion"), ".")
-	n, _ := strconv.Atoi(strings.TrimSpace(v))
-	return n
 }
 
 // addToRepo copies a public key into keys/<kind>/<name>.pub unless it is already trusted.

@@ -100,14 +100,14 @@ func NewCmdAgent() *cobra.Command {
 			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log, Grants: grants,
 				// who is asking: the program, or the host of an ssh session
 				Peer: func(c net.Conn) string { return describePeer(peerPID(c)) },
-				// a key agreement no grant answers runs in a process of its own, which asks for
+				// a stanza that no grant answers opens in a process of its own, which asks for
 				// Touch ID anew; the dialog says what for and for whom
-				KEK: func(r seal.Recipient, eph []byte, prompt, who string) ([]byte, error) {
+				KEK: func(r seal.Recipient, enc []byte, prompt, who string) ([]byte, error) {
 					reason := prompt + "\nfor " + who // the Touch ID dialog: "open token gh", then "for git in iTerm"
 					if r.Kind == seal.KindFIDO2 {     // the YubiKey's PIN is asked on this terminal
-						return seal.LocalKEK(r, eph, reason)
+						return seal.LocalKEK(r, enc, reason)
 					}
-					return childKEK(r, eph, reason)
+					return childKEK(r, enc, reason)
 				},
 				// the signatures for the daily keys in this Mac's Secure Enclave — ssh logins,
 				// sudo on a host — nimble makes itself, in a process of its own, its Touch ID

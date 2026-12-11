@@ -2,90 +2,202 @@ package seal
 
 import (
 	"bytes"
-	"crypto/ecdh"
-
-	"github.com/nimblescape/nimble/seal/internal/macos"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 )
 
-// EnclaveKey is a private key that macOS keeps on a token: the Secure Enclave (keys made
-// with sc_auth create-ctk-identity) or a smart card.
-type EnclaveKey struct {
-	Label       string
-	Token       string // the token ID, e.g. com.apple.setoken
-	Hash        []byte // the public key hash: a recipient's handle
-	Public      []byte // the P-256 public key (65 bytes), if it is one
-	KeyExchange bool   // the token runs ECDH with it: tokens can be sealed for it
+// The sealing key of a Mac is an EnclaveSealKey: ML-KEM-1024 in its Secure Enclave and a
+// P-384 key sealed for a P-256 key of the Secure Enclave, made and used by the enclave
+// helper. Its file stays on the Mac: LocalKeysDir()/<hex ID>.enclave, mode 600.
+
+// HelperFolder, if set, is the folder that holds the compiled enclave helper (see
+// BuildHelper). nimble sets it.
+var HelperFolder func() string
+
+// EnclaveHelper returns the enclave helper, compiled first when it isn't there yet.
+func EnclaveHelper() (Helper, error) {
+	if HelperFolder == nil {
+		return Helper{}, errors.New("no folder for the enclave helper")
+	}
+	return BuildHelper(HelperFolder())
 }
 
-// Recipient is the recipient for this key, named name.
-func (k EnclaveKey) Recipient(name string) Recipient {
-	return Recipient{Name: name, Kind: KindEnclave, Public: k.Public, Handle: k.Hash}
+// EnclaveSupported reports whether this machine can have a sealing key in its Secure Enclave:
+// a Mac with macOS 26 or later, which has the Secure Enclave keys for ML-KEM. The enclave
+// helper also needs the Xcode Command Line Tools: BuildHelper says so when they are missing.
+func EnclaveSupported() error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("a Secure Enclave key needs a Mac")
+	}
+	if v := MacOSMajor(); v < 26 {
+		return fmt.Errorf("a post-quantum key in the Secure Enclave needs macOS 26 or later (this Mac: %d)", v)
+	}
+	return nil
 }
 
-// EnclaveKeys lists the token keys of this Mac (none elsewhere). It needs no Touch ID.
-func EnclaveKeys() ([]EnclaveKey, error) {
-	keys, err := macos.TokenKeys()
+// MacOSMajor is the major version of macOS (sw_vers), 0 elsewhere.
+func MacOSMajor() int {
+	if runtime.GOOS != "darwin" {
+		return 0
+	}
+	out, err := exec.Command("sw_vers", "-productVersion").Output()
 	if err != nil {
-		return nil, err
+		return 0
 	}
-	out := make([]EnclaveKey, 0, len(keys))
-	for _, k := range keys {
-		e := EnclaveKey{Label: k.Label, Token: k.Token, Hash: k.Hash, KeyExchange: k.KeyExchange}
-		if len(k.Public) == 65 && k.Public[0] == 4 {
-			e.Public = k.Public
-		}
-		out = append(out, e)
-	}
-	return out, nil
+	v, _, _ := strings.Cut(strings.TrimSpace(string(out)), ".")
+	n, _ := strconv.Atoi(v)
+	return n
 }
 
-// enclaveOpener runs the key agreement in the Secure Enclave of this Mac.
-type enclaveOpener struct {
-	listed bool
-	keys   []EnclaveKey
+// LocalKeysDir is the folder of the private key files of this machine:
+// $XDG_CONFIG_HOME/nimble/keys, else ~/.config/nimble/keys.
+func LocalKeysDir() string { return filepath.Join(filepath.Dir(LocalDir()), "keys") }
+
+func enclaveKeyPath(id []byte) string {
+	return filepath.Join(LocalKeysDir(), hex.EncodeToString(id)+".enclave")
 }
 
-func (o *enclaveOpener) name() string { return "the Secure Enclave of this Mac" }
-
-func (o *enclaveOpener) has(r Recipient) bool {
-	if r.Kind != KindEnclave || !macos.Supported {
-		return false
+// NewEnclaveKey makes a new sealing key in the Secure Enclave of this Mac with the enclave
+// helper, keeps its file and returns its recipient, named name. No Touch ID.
+func NewEnclaveKey(name string) (Recipient, error) {
+	if err := EnclaveSupported(); err != nil {
+		return Recipient{}, err
 	}
-	if !o.listed {
-		o.keys, _ = EnclaveKeys()
-		o.listed = true
-	}
-	for _, k := range o.keys {
-		if k.KeyExchange && bytes.Equal(k.Hash, r.Handle) && bytes.Equal(k.Public, r.Public) {
-			return true
-		}
-	}
-	return false
-}
-
-func (o *enclaveOpener) kek(r Recipient, eph []byte, prompt string) ([]byte, error) {
-	if _, err := ecdh.P256().NewPublicKey(eph); err != nil { // checked here, not only by macOS
-		return nil, err
-	}
-	// macOS shows the prompt as "ctkcardtoken is trying to <prompt>": a verb phrase, no prefix
-	shared, err := macos.ECDH(r.Handle, eph, prompt)
+	h, err := EnclaveHelper()
 	if err != nil {
-		return nil, err
+		return Recipient{}, err
 	}
-	defer clear(shared)
-	return DeriveKEK(shared, eph, r.Public)
+	k, err := h.CreateSealKey()
+	if err != nil {
+		return Recipient{}, err
+	}
+	k.ID = make([]byte, 16)
+	if _, err := rand.Read(k.ID); err != nil {
+		return Recipient{}, err
+	}
+	data, err := json.Marshal(k)
+	if err != nil {
+		return Recipient{}, err
+	}
+	if err := os.MkdirAll(LocalKeysDir(), 0o700); err != nil {
+		return Recipient{}, err
+	}
+	f, err := os.OpenFile(enclaveKeyPath(k.ID), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return Recipient{}, err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return Recipient{}, err
+	}
+	if err := f.Close(); err != nil {
+		return Recipient{}, err
+	}
+	r := k.Recipient(name)
+	return r, checkRecipient(r)
 }
 
-func (o *enclaveOpener) offers() []agentKey {
-	keys, _ := EnclaveKeys()
-	var out []agentKey
-	for _, k := range keys {
-		if k.KeyExchange && k.Public != nil {
-			out = append(out, agentKey{kind: KindEnclave, public: k.Public})
+// Recipient is the recipient of this key, named name.
+func (k EnclaveSealKey) Recipient(name string) Recipient {
+	return Recipient{Name: name, Kind: KindEnclave, Public: k.Public(), Handle: k.ID}
+}
+
+// EnclaveKeys lists the sealing keys of this Mac (none elsewhere). It needs no Touch ID. A
+// file that can't be read is left out.
+func EnclaveKeys() []EnclaveSealKey {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	paths, _ := filepath.Glob(filepath.Join(LocalKeysDir(), "*.enclave"))
+	var out []EnclaveSealKey
+	for _, p := range paths {
+		if k, err := loadEnclaveKey(p); err == nil {
+			out = append(out, k)
 		}
 	}
 	return out
 }
 
-// EnclaveSupported reports whether this build reaches the Secure Enclave (macOS).
-func EnclaveSupported() bool { return macos.Supported }
+func loadEnclaveKey(path string) (EnclaveSealKey, error) {
+	data, err := readLimited(path)
+	if err != nil {
+		return EnclaveSealKey{}, err
+	}
+	var k EnclaveSealKey
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&k); err != nil {
+		return EnclaveSealKey{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if filepath.Base(path) != hex.EncodeToString(k.ID)+".enclave" {
+		return EnclaveSealKey{}, fmt.Errorf("%s: the file name is not the key's ID", path)
+	}
+	if _, err := sealKEM.NewPublicKey(k.Public()); err != nil {
+		return EnclaveSealKey{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return k, nil
+}
+
+// HasEnclaveKey reports whether the sealing key of r is in the Secure Enclave of this Mac.
+func HasEnclaveKey(r Recipient) bool {
+	_, ok := enclaveKeyOf(r)
+	return ok
+}
+
+// enclaveKeyOf finds the key file of recipient r on this Mac.
+func enclaveKeyOf(r Recipient) (EnclaveSealKey, bool) {
+	if r.Kind != KindEnclave || runtime.GOOS != "darwin" || len(r.Handle) != 16 {
+		return EnclaveSealKey{}, false
+	}
+	k, err := loadEnclaveKey(enclaveKeyPath(r.Handle))
+	if err != nil || !bytes.Equal(k.Public(), r.Public) {
+		return EnclaveSealKey{}, false
+	}
+	return k, true
+}
+
+// enclaveOpener opens stanzas with the sealing key in the Secure Enclave of this Mac.
+type enclaveOpener struct{}
+
+func (o *enclaveOpener) name() string { return "the Secure Enclave of this Mac" }
+
+func (o *enclaveOpener) has(r Recipient) bool { return HasEnclaveKey(r) }
+
+func (o *enclaveOpener) kek(r Recipient, enc []byte, prompt string) ([]byte, error) {
+	k, ok := enclaveKeyOf(r)
+	if !ok {
+		return nil, ErrNoKey
+	}
+	h, err := EnclaveHelper()
+	if err != nil {
+		return nil, err
+	}
+	pq, t, err := h.Decapsulate(k, enc, prompt)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(pq)
+	defer clear(t)
+	priv, err := knownKey(r.Public, enc, pq, t)
+	if err != nil {
+		return nil, err
+	}
+	return kekFor(priv, enc)
+}
+
+func (o *enclaveOpener) offers() []agentKey {
+	var out []agentKey
+	for _, k := range EnclaveKeys() {
+		out = append(out, agentKey{kind: KindEnclave, public: k.Public()})
+	}
+	return out
+}

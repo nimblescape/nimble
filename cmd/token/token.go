@@ -127,8 +127,8 @@ func recipients() ([]seal.Recipient, error) {
 	if err != nil || len(rs) > 0 {
 		return rs, err
 	}
-	if seal.EnclaveSupported() && nimble.Interactive() && nimble.Confirm("No key to seal for yet. Create the sealing key of this Mac in its Secure Enclave now?", true) {
-		if err := enclaveKey(defaultKeyType); err != nil {
+	if seal.EnclaveSupported() == nil && nimble.Interactive() && nimble.Confirm("No key to seal for yet. Create the sealing key of this Mac in its Secure Enclave now?", true) {
+		if err := enclaveKey(); err != nil {
 			return nil, err
 		}
 		return seal.Recipients()

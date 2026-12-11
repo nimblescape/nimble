@@ -1,10 +1,15 @@
 // nimble-enclave is the Secure Enclave helper of nimble (Go package seal, enclavehelper.go).
-// It makes and uses the post-quantum ssh keys of type ssh-mldsa87-p384. The ML-DSA-87 key is
-// in the Secure Enclave. The P-384 key is sealed for a P-256 key of the Secure Enclave and is
-// opened only inside this process, for one signature.
+// It makes and uses two kinds of post-quantum keys:
+//
+//   - the ssh keys of type ssh-mldsa87-p384: the ML-DSA-87 key is in the Secure Enclave;
+//   - the sealing keys of nimble token (ML-KEM-1024 + P-384): the ML-KEM-1024 key is in the
+//     Secure Enclave.
+//
+// The P-384 key of both is sealed for a P-256 key of the Secure Enclave and is opened only
+// inside this process, for one use.
 //
 // nimble compiles this file on the Mac with swiftc and signs the result ad hoc. It needs
-// macOS 26 or later: the Secure Enclave keys for ML-DSA came with it.
+// macOS 26 or later: the Secure Enclave keys for ML-DSA and ML-KEM came with it.
 //
 // The helper reads one request as JSON on stdin and writes one answer as JSON on stdout.
 // Every byte field is base64. Exit status 0: the answer holds the result. Exit status 1: the
@@ -18,12 +23,21 @@
 //     -> {"mldsaSignature", "p384Signature"}
 //        Touch ID asks once, with reason as its text. ML-DSA-87 signs message with context.
 //        P-384 signs message (ECDSA over SHA-384); p384Signature is r || s, 48 bytes each.
+//   {"op":"create-seal"}
+//     -> {"kemKey", "kemPublic", "sealerKey", "sealedP384", "p384Public"}
+//        No Touch ID. The keys are new. kemKey and sealerKey work only on this Mac.
+//   {"op":"decapsulate", "reason", the five fields of create-seal, "ciphertext", "peer"}
+//     -> {"kemShared", "p384Shared"}
+//        Touch ID asks once, with reason as its text. kemShared is the ML-KEM-1024 shared
+//        secret of ciphertext (32 bytes). p384Shared is the P-384 key agreement with the
+//        uncompressed point peer: its x coordinate (48 bytes).
 //
 // The seal of the P-384 key: an ephemeral P-256 key agrees a secret with the sealer key.
 // HKDF-SHA256 derives an AES-256-GCM key from it, with salt = ephemeral point || sealer point
-// and info = "nimble-enclave p384 seal v1". The additional data is
-// "nimble-enclave ssh-mldsa87-p384 v1" || mldsaPublic || p384Public. sealedP384 is
-// ephemeral point (65 bytes) || nonce || ciphertext of the 48-byte scalar || tag.
+// and info = "nimble-enclave p384 seal v1". The additional data is the kind of the key,
+// "nimble-enclave ssh-mldsa87-p384 v1" or "nimble-enclave seal mlkem1024-p384 v1", followed by
+// the public key of the Secure Enclave (mldsaPublic or kemPublic) and p384Public. sealedP384
+// is ephemeral point (65 bytes) || nonce || ciphertext of the 48-byte scalar || tag.
 
 import CryptoKit
 import Foundation
@@ -44,7 +58,14 @@ struct Request: Decodable {
     var p384Public: Data?
     var message: Data?
     var context: Data?
+    var kemKey: Data?
+    var kemPublic: Data?
+    var ciphertext: Data?
+    var peer: Data?
 }
+
+let sshKind = "nimble-enclave ssh-mldsa87-p384 v1"
+let sealKind = "nimble-enclave seal mlkem1024-p384 v1"
 
 let pointSize = 65 // an uncompressed P-256 point
 
@@ -59,9 +80,9 @@ func accessControl() throws -> SecAccessControl {
     return control
 }
 
-func sealData(_ mldsaPublic: Data, _ p384Public: Data) -> Data {
-    var data = Data("nimble-enclave ssh-mldsa87-p384 v1".utf8)
-    data.append(mldsaPublic)
+func sealData(_ kind: String, _ enclavePublic: Data, _ p384Public: Data) -> Data {
+    var data = Data(kind.utf8)
+    data.append(enclavePublic)
     data.append(p384Public)
     return data
 }
@@ -72,32 +93,76 @@ func sealKey(_ secret: SharedSecret, ephemeral: Data, sealer: Data) -> Symmetric
         sharedInfo: Data("nimble-enclave p384 seal v1".utf8), outputByteCount: 32)
 }
 
-func create() throws -> [String: Data] {
-    guard SecureEnclave.isAvailable else {
-        throw Failure(message: "this Mac has no Secure Enclave")
-    }
-    let control = try accessControl()
-    let mldsa = try SecureEnclave.MLDSA87.PrivateKey(accessControl: control)
-    let sealer = try SecureEnclave.P256.KeyAgreement.PrivateKey(
-        compactRepresentable: false, accessControl: control)
-    let p384 = P384.Signing.PrivateKey()
-    let mldsaPublic = mldsa.publicKey.rawRepresentation
-    let p384Public = p384.publicKey.x963Representation
-
+// seal encrypts the P-384 scalar for the sealer key. No Touch ID: only its public key.
+func seal(_ scalar: Data, for sealer: SecureEnclave.P256.KeyAgreement.PrivateKey, _ data: Data) throws -> Data {
     let ephemeral = P256.KeyAgreement.PrivateKey()
     let ephemeralPoint = ephemeral.publicKey.x963Representation
     let secret = try ephemeral.sharedSecretFromKeyAgreement(with: sealer.publicKey)
     let key = sealKey(secret, ephemeral: ephemeralPoint, sealer: sealer.publicKey.x963Representation)
-    let box = try AES.GCM.seal(
-        p384.rawRepresentation, using: key, authenticating: sealData(mldsaPublic, p384Public))
+    let box = try AES.GCM.seal(scalar, using: key, authenticating: data)
     guard let combined = box.combined else {
         throw Failure(message: "AES-GCM returned no sealed box")
     }
+    return ephemeralPoint + combined
+}
+
+// unseal opens a sealed P-384 scalar with the sealer key, under an evaluated context.
+func unseal(_ sealed: Data, with sealer: SecureEnclave.P256.KeyAgreement.PrivateKey, _ data: Data) throws -> Data {
+    guard sealed.count > pointSize else {
+        throw Failure(message: "the sealed P-384 key is too short")
+    }
+    let ephemeralPoint = Data(sealed.prefix(pointSize))
+    let secret = try sealer.sharedSecretFromKeyAgreement(
+        with: P256.KeyAgreement.PublicKey(x963Representation: ephemeralPoint))
+    let key = sealKey(secret, ephemeral: ephemeralPoint, sealer: sealer.publicKey.x963Representation)
+    let box = try AES.GCM.SealedBox(combined: Data(sealed.dropFirst(pointSize)))
+    return try AES.GCM.open(box, using: key, authenticating: data)
+}
+
+// authenticate asks for Touch ID once. The evaluated context authorizes each use of a key
+// after it, so one request asks once for all its keys.
+func authenticate(_ reason: String) async throws -> LAContext {
+    let auth = LAContext()
+    auth.localizedReason = reason
+    _ = try await auth.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+    return auth
+}
+
+func newSealer(_ control: SecAccessControl) throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
+    guard SecureEnclave.isAvailable else {
+        throw Failure(message: "this Mac has no Secure Enclave")
+    }
+    return try SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable: false, accessControl: control)
+}
+
+func create() throws -> [String: Data] {
+    let control = try accessControl()
+    let sealer = try newSealer(control)
+    let mldsa = try SecureEnclave.MLDSA87.PrivateKey(accessControl: control)
+    let p384 = P384.Signing.PrivateKey()
+    let mldsaPublic = mldsa.publicKey.rawRepresentation
+    let p384Public = p384.publicKey.x963Representation
     return [
         "mldsaKey": mldsa.dataRepresentation,
         "mldsaPublic": mldsaPublic,
         "sealerKey": sealer.dataRepresentation,
-        "sealedP384": ephemeralPoint + combined,
+        "sealedP384": try seal(p384.rawRepresentation, for: sealer, sealData(sshKind, mldsaPublic, p384Public)),
+        "p384Public": p384Public,
+    ]
+}
+
+func createSeal() throws -> [String: Data] {
+    let control = try accessControl()
+    let sealer = try newSealer(control)
+    let kem = try SecureEnclave.MLKEM1024.PrivateKey(accessControl: control)
+    let p384 = P384.KeyAgreement.PrivateKey()
+    let kemPublic = kem.publicKey.rawRepresentation
+    let p384Public = p384.publicKey.x963Representation
+    return [
+        "kemKey": kem.dataRepresentation,
+        "kemPublic": kemPublic,
+        "sealerKey": sealer.dataRepresentation,
+        "sealedP384": try seal(p384.rawRepresentation, for: sealer, sealData(sealKind, kemPublic, p384Public)),
         "p384Public": p384Public,
     ]
 }
@@ -107,15 +172,11 @@ func sign(_ request: Request) async throws -> [String: Data] {
         let mldsaKey = request.mldsaKey, let mldsaPublic = request.mldsaPublic,
         let sealerKey = request.sealerKey, let sealed = request.sealedP384,
         let p384Public = request.p384Public, let message = request.message,
-        let context = request.context, sealed.count > pointSize
+        let context = request.context
     else {
         throw Failure(message: "malformed sign request")
     }
-    // One Touch ID for both keys: the evaluated context authorizes each use below.
-    let auth = LAContext()
-    auth.localizedReason = reason
-    _ = try await auth.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
-
+    let auth = try await authenticate(reason)
     let mldsa = try SecureEnclave.MLDSA87.PrivateKey(
         dataRepresentation: mldsaKey, authenticationContext: auth)
     guard mldsa.publicKey.rawRepresentation == mldsaPublic else {
@@ -123,12 +184,7 @@ func sign(_ request: Request) async throws -> [String: Data] {
     }
     let sealer = try SecureEnclave.P256.KeyAgreement.PrivateKey(
         dataRepresentation: sealerKey, authenticationContext: auth)
-    let ephemeralPoint = Data(sealed.prefix(pointSize))
-    let secret = try sealer.sharedSecretFromKeyAgreement(
-        with: P256.KeyAgreement.PublicKey(x963Representation: ephemeralPoint))
-    let key = sealKey(secret, ephemeral: ephemeralPoint, sealer: sealer.publicKey.x963Representation)
-    let box = try AES.GCM.SealedBox(combined: Data(sealed.dropFirst(pointSize)))
-    var scalar = try AES.GCM.open(box, using: key, authenticating: sealData(mldsaPublic, p384Public))
+    var scalar = try unseal(sealed, with: sealer, sealData(sshKind, mldsaPublic, p384Public))
     defer { scalar.resetBytes(in: 0..<scalar.count) }
     let p384 = try P384.Signing.PrivateKey(rawRepresentation: scalar)
     guard p384.publicKey.x963Representation == p384Public else {
@@ -137,6 +193,38 @@ func sign(_ request: Request) async throws -> [String: Data] {
     return [
         "mldsaSignature": try mldsa.signature(for: message, context: context),
         "p384Signature": try p384.signature(for: message).rawRepresentation,
+    ]
+}
+
+func decapsulate(_ request: Request) async throws -> [String: Data] {
+    guard let reason = request.reason, !reason.isEmpty,
+        let kemKey = request.kemKey, let kemPublic = request.kemPublic,
+        let sealerKey = request.sealerKey, let sealed = request.sealedP384,
+        let p384Public = request.p384Public, let ciphertext = request.ciphertext,
+        let peer = request.peer
+    else {
+        throw Failure(message: "malformed decapsulate request")
+    }
+    let auth = try await authenticate(reason)
+    let kem = try SecureEnclave.MLKEM1024.PrivateKey(
+        dataRepresentation: kemKey, authenticationContext: auth)
+    guard kem.publicKey.rawRepresentation == kemPublic else {
+        throw Failure(message: "the Secure Enclave key does not match the public key")
+    }
+    let sealer = try SecureEnclave.P256.KeyAgreement.PrivateKey(
+        dataRepresentation: sealerKey, authenticationContext: auth)
+    var scalar = try unseal(sealed, with: sealer, sealData(sealKind, kemPublic, p384Public))
+    defer { scalar.resetBytes(in: 0..<scalar.count) }
+    let p384 = try P384.KeyAgreement.PrivateKey(rawRepresentation: scalar)
+    guard p384.publicKey.x963Representation == p384Public else {
+        throw Failure(message: "the sealed P-384 key does not match the public key")
+    }
+    let kemShared = try kem.decapsulate(ciphertext)
+    let p384Shared = try p384.sharedSecretFromKeyAgreement(
+        with: P384.KeyAgreement.PublicKey(x963Representation: peer))
+    return [
+        "kemShared": kemShared.withUnsafeBytes { Data($0) },
+        "p384Shared": p384Shared.withUnsafeBytes { Data($0) },
     ]
 }
 
@@ -149,6 +237,10 @@ do {
         answer = try create()
     case "sign":
         answer = try await sign(request)
+    case "create-seal":
+        answer = try createSeal()
+    case "decapsulate":
+        answer = try await decapsulate(request)
     default:
         throw Failure(message: "unknown request \(request.op)")
     }

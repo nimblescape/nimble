@@ -2,8 +2,7 @@ package remote
 
 import (
 	"bytes"
-	"crypto/ecdh"
-	"crypto/rand"
+	"crypto/hpke"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,7 +251,7 @@ func TestSnapshotTokens(t *testing.T) {
 	w("toolchain/pins.yaml", "go: 1.27.2\n")
 	w("shell/common.sh", "# shared\n")
 	w("keys/enclave/mac-ssh.pub", "sk-ecdsa-sha2-nistp256@openssh.com AAAA mac-ssh\n")
-	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	key, err := hpke.MLKEM1024P384().GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
