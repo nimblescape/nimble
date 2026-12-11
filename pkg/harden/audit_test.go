@@ -20,6 +20,66 @@ func TestSSHDViolations(t *testing.T) {
 	}
 }
 
+func TestKexViolations(t *testing.T) {
+	// sshd -T of Debian 12 (OpenSSH 9.2) without nimble's KexAlgorithms line
+	debian12 := "port 22\nkexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256\n"
+	got := strings.Join(KexViolations(debian12), "|")
+	if got != "kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256, want post-quantum hybrids only" {
+		t.Fatal(got)
+	}
+	// what nimble's line leaves: on OpenSSH 9.x, and on 10.0 and newer
+	for _, out := range []string{
+		"kexalgorithms sntrup761x25519-sha512@openssh.com\n",
+		"KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com\n",
+		"kexalgorithms mlkem768nistp256-sha256,mlkem768x25519-sha256\n",
+		"port 22\n", // no line: nothing to report here
+	} {
+		if v := KexViolations(out); len(v) != 0 {
+			t.Fatal(out, v)
+		}
+	}
+}
+
+func TestSSHDConf(t *testing.T) {
+	// the line removes every classical key exchange OpenSSH has, by wildcard
+	line := ""
+	for _, l := range strings.Split(SSHDConf, "\n") {
+		if strings.HasPrefix(l, "KexAlgorithms ") {
+			line = strings.TrimPrefix(l, "KexAlgorithms ")
+		}
+	}
+	if !strings.HasPrefix(line, "-") {
+		t.Fatalf("KexAlgorithms must remove from sshd's defaults, got %q", line)
+	}
+	removes := func(name string) bool {
+		for _, p := range strings.Split(line[1:], ",") {
+			if ok, _ := filepath.Match(p, name); ok {
+				return true
+			}
+		}
+		return false
+	}
+	classical := []string{"curve25519-sha256", "curve25519-sha256@libssh.org", "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1",
+		"diffie-hellman-group14-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group-exchange-sha1",
+		"diffie-hellman-group-exchange-sha256", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"}
+	for _, a := range classical {
+		if !removes(a) {
+			t.Error("not removed:", a)
+		}
+		if PostQuantumKex(a) {
+			t.Error("counted as post-quantum:", a)
+		}
+	}
+	for _, a := range []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"} {
+		if removes(a) {
+			t.Error("removed:", a)
+		}
+		if !PostQuantumKex(a) {
+			t.Error("not counted as post-quantum:", a)
+		}
+	}
+}
+
 func TestAccounts(t *testing.T) {
 	if got := UIDZero("root:x:0:0::/root:/bin/bash\ntoor:x:0:0::/root:/bin/sh\ndebian:x:1000:1000::/home/debian:/bin/bash\n"); strings.Join(got, ",") != "toor" {
 		t.Fatal(got)
