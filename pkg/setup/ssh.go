@@ -10,6 +10,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/seal"
 )
 
 // SSHClient gives this workstation the ssh that works with both of nimble's hardware keys,
@@ -66,7 +67,23 @@ func SSHConfig(c *config.Config) error {
 		"# macOS's own ssh knows UseKeychain, the OpenSSH nimble sets up doesn't: lines with it\n"+
 		"# (in ~/.ssh/config, after the Include) mustn't stop it.\n"+
 		"IgnoreUnknown UseKeychain\n\n"+
-		hosts.SSHConfig(c, keys.HandlePath)+string(defaults), "ssh config for the hosts")
+		hosts.SSHConfig(c, keys.HandlePath, pqIdentity())+string(defaults), "ssh config for the hosts")
+}
+
+// pqIdentity returns the IdentityFile of this Mac's post-quantum key for a label, or "":
+// only when the key exists and the ssh in PATH accepts its type. An older ssh couldn't
+// offer the key anyway, and with the line it would print "no such identity" at every login.
+func pqIdentity() func(label string) string {
+	accepts := false
+	if len(keys.LocalPQs()) > 0 {
+		accepts = keys.Accepts(nimble.Output("ssh", "-G", "-F", "none", "nimble.invalid"), seal.CompositeType)
+	}
+	return func(label string) string {
+		if !accepts || !nimble.Exists(keys.PQPath(label)+".pub") {
+			return ""
+		}
+		return keys.PQPath(label)
+	}
 }
 
 // HostSSHConfig gives a host the ssh entries its reach names: the workstation rendered them

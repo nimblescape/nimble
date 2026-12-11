@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
@@ -32,23 +33,39 @@ const (
 )
 
 // signer makes the signatures for the daily keys: has tells whether a key is one of this
-// Mac's (no Touch ID), sign signs with it (Touch ID, reason in the dialog).
+// Mac's (no Touch ID), sign signs with it (Touch ID, reason in the dialog). hasPQ and
+// signPQ do the same for the post-quantum keys (seal.CompositeType) by their key blob:
+// signPQ returns the ssh signature.
 type signer struct {
-	has  func(point []byte) bool
-	sign func(point, msg []byte, reason string) ([]byte, error)
+	has    func(point []byte) bool
+	sign   func(point, msg []byte, reason string) ([]byte, error)
+	hasPQ  func(blob []byte) bool
+	signPQ func(blob, data []byte, reason string) ([]byte, error)
 }
 
-// enclaveSigner signs with the Secure Enclave, in nimble token sign.
-var enclaveSigner = signer{has: seal.EnclaveHas, sign: childSign}
+// enclaveSigner signs with the Secure Enclave: the daily keys in nimble token sign, the
+// post-quantum keys in the enclave helper. Both are processes of their own.
+var enclaveSigner = signer{has: seal.EnclaveHas, sign: childSign, hasPQ: hasPQ, signPQ: helperSign}
 
-// signFor answers a sign request for a daily key of this Mac: the answer to send, or nil to
-// pass the request on to macOS's agent. log gets a line for every request it sees.
+// signFor answers a sign request for a daily key or a post-quantum key of this Mac: the
+// answer to send, or nil to pass the request on to macOS's agent. log gets a line for
+// every request it sees.
 func signFor(msg []byte, who string, log func(string), s signer) []byte {
 	line := signRequest(msg, who)
 	if line == "" {
 		return nil // not a sign request
 	}
 	blob, data, _ := twoStrings(msg[1:])
+	if s.hasPQ != nil && s.hasPQ(blob) {
+		log("request: " + line)
+		sig, err := s.signPQ(blob, data, signReason(data, who))
+		if err != nil {
+			log("refused: " + err.Error())
+			return []byte{agentFailure}
+		}
+		log("signed: " + line)
+		return signResponse(sig)
+	}
 	point, app, ok := seal.ParseSKKey(blob)
 	if !ok || !s.has(point) {
 		log(line + " (macOS's agent signs)")
@@ -68,6 +85,11 @@ func signFor(msg []byte, who string, log func(string), s signer) []byte {
 		return []byte{agentFailure}
 	}
 	log("signed: " + line)
+	return signResponse(sig)
+}
+
+// signResponse is the agent's answer with an ssh signature.
+func signResponse(sig []byte) []byte {
 	var b bytes.Buffer
 	b.WriteByte(agentSignResponse)
 	var n [4]byte
@@ -75,6 +97,48 @@ func signFor(msg []byte, who string, log func(string), s signer) []byte {
 	b.Write(n[:])
 	b.Write(sig)
 	return b.Bytes()
+}
+
+// localPQ is this Mac's post-quantum key with this blob.
+func localPQ(blob []byte) (keys.LocalPQ, bool) {
+	for _, l := range keys.LocalPQs() {
+		if bytes.Equal(l.Blob(), blob) {
+			return l, true
+		}
+	}
+	return keys.LocalPQ{}, false
+}
+
+func hasPQ(blob []byte) bool {
+	_, ok := localPQ(blob)
+	return ok
+}
+
+// helperSign signs with a post-quantum key of this Mac in the enclave helper (Touch ID).
+func helperSign(blob, data []byte, reason string) ([]byte, error) {
+	l, ok := localPQ(blob)
+	if !ok {
+		return nil, errors.New("no such post-quantum key on this Mac")
+	}
+	h, err := seal.BuildHelper(nimble.CacheDir("enclave-helper"))
+	if err != nil {
+		return nil, err
+	}
+	return h.Sign(l.Key, data, reason)
+}
+
+// pqIdentities are this Mac's post-quantum keys, for nimble agent's list of keys: ssh
+// finds them there for the IdentityFile ~/.ssh/id_mldsa87_p384_<label>.
+func pqIdentities() []seal.AgentIdentity {
+	var out []seal.AgentIdentity
+	for _, l := range keys.LocalPQs() {
+		comment := keys.Parse(nimble.ReadTrim(keys.PQPath(l.Label) + ".pub")).Comment
+		if comment == "" {
+			comment = "post-quantum key " + l.Label
+		}
+		out = append(out, seal.AgentIdentity{Blob: l.Blob(), Comment: comment})
+	}
+	return out
 }
 
 // signRequestLines is the child's input: one base64 line each.

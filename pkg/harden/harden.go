@@ -28,6 +28,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/seal"
 )
 
 const (
@@ -85,7 +86,7 @@ func Run(userName, as string) error {
 		}
 		return report(AuditLevel(userName, nil, level))
 	}
-	if err := authorizedKeys(u, trusted); err != nil { // 1. SSH login keys
+	if err := authorizedKeys(u, append(trusted, postQuantum(userName, d)...)); err != nil { // 1. SSH login keys
 		return err
 	}
 	if err := pamRssh(); err != nil { // 2. the module (built before anything else changes)
@@ -108,6 +109,27 @@ func Run(userName, as string) error {
 		return err
 	}
 	return report(Audit(userName, allowed)) // 7. check the effective config, whatever wrote it
+}
+
+// postQuantum returns the authorized_keys lines of the domain's post-quantum keys. Every
+// host gets them: an sshd that doesn't know the type skips such a line without a word, and
+// one that knows it takes the key, so client and host agree on it at each login. Only for
+// the login: pam_rssh (sudo) doesn't get them. The step says whether this sshd takes them.
+func postQuantum(userName string, d config.Domain) []string {
+	var lines []string
+	for _, k := range keys.PostQuantum(d) {
+		lines = append(lines, k.Line())
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	now := "skips them until its OpenSSH knows " + seal.CompositeType
+	out, _ := exec.Command("/usr/sbin/sshd", "-T", "-C", "user="+userName+",host=localhost,addr=127.0.0.1").Output()
+	if keys.Accepts(string(out), seal.CompositeType) {
+		now = "takes them"
+	}
+	nimble.Step(fmt.Sprintf("%d post-quantum key(s): sshd here %s", len(lines), now))
+	return lines
 }
 
 // rootKeys offers to remove /root/.ssh/authorized_keys: with root login off its keys are

@@ -32,6 +32,8 @@ func TestSnapshot(t *testing.T) {
 	w("keys/enclave/mac-ssh.pub", "sk-ecdsa-sha2-nistp256@openssh.com AAAA mac-ssh\n")
 	w("keys/enclave/mac-htl.pub", "sk-ecdsa-sha2-nistp256@openssh.com BBBB mac-htl\n")
 	w("keys/yubikey/safe1.pub", "sk-ssh-ed25519@openssh.com CCCC yubikey-safe1\n")
+	w("keys/pq/mac-ssh.pub", "ssh-mldsa87-p384 DDDD mac-ssh\n")
+	w("keys/pq/mac-htl.pub", "ssh-mldsa87-p384 EEEE mac-htl\n")
 	w("personal/nimble.yaml", "links:\n  - from: git/config\n    to: .config/git/config\n  - from: macos/Brewfile\n    to: Brewfile\n    os: macos\n")
 	w("personal/git/config", "[user]\n")
 	w("personal/macos/Brewfile", "brew \"x\"\n")
@@ -52,7 +54,7 @@ func TestSnapshot(t *testing.T) {
 	})
 	joined := strings.Join(got, " ")
 	for _, want := range []string{"hosts/vm.yaml", "toolchain/pins.yaml", "shell/common.sh",
-		"keys/enclave/mac-htl.pub", "keys/yubikey/safe1.pub", "personal/git/config", "personal/nimble.yaml", "nimble.yaml", ".snapshot",
+		"keys/enclave/mac-htl.pub", "keys/pq/mac-htl.pub", "keys/yubikey/safe1.pub", "personal/git/config", "personal/nimble.yaml", "nimble.yaml", ".snapshot",
 		".sent/hosts/vm.yaml"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %s in %s", want, joined)
@@ -67,7 +69,7 @@ func TestSnapshot(t *testing.T) {
 	if m := read(".snapshot"); strings.Contains(m, "from") || !strings.HasPrefix(m, "host: vm\n") {
 		t.Errorf("marker %q", m)
 	}
-	for _, not := range []string{"hosts/swan.yaml", "templates/", "keys/enclave/mac-ssh.pub", "personal/macos/Brewfile", "cli/main.go"} {
+	for _, not := range []string{"hosts/swan.yaml", "templates/", "keys/enclave/mac-ssh.pub", "keys/pq/mac-ssh.pub", "personal/macos/Brewfile", "cli/main.go"} {
 		if strings.Contains(joined, not) {
 			t.Errorf("%s must not be in the snapshot", not)
 		}

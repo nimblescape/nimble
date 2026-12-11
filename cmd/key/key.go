@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
+	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
 
@@ -26,9 +28,10 @@ func NewCmdKey() *cobra.Command {
 		Short: "The hardware keys in use: daily keys on workstations, YubiKey backups",
 		Long: heredoc.Doc(`
 			keys/ is the inventory of every hardware key in use: keys/enclave/<machine>-<label>.pub
-			for a workstation's daily key (Secure Enclave, Touch ID), keys/yubikey/<name>.pub for
-			a backup in a safe. A host trusts its domain's daily keys and every backup; after a
-			change, nimble update all adds new keys there and revokes removed ones.
+			for a workstation's daily key (Secure Enclave, Touch ID), keys/pq/<machine>-<label>.pub
+			for its post-quantum key next to it, keys/yubikey/<name>.pub for a backup in a safe.
+			A host trusts its domain's daily keys, their post-quantum keys and every backup;
+			after a change, nimble update all adds new keys there and revokes removed ones.
 		`),
 	}
 	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove(), newPQCheck())
@@ -61,8 +64,10 @@ func newList() *cobra.Command {
 			local := map[string]bool{}
 			if runtime.GOOS == "darwin" {
 				for _, d := range c.Domains {
-					if p := keys.Parse(nimble.ReadTrim(keys.HandlePath(d.Label) + ".pub")); p.Key != "" {
-						local[p.ID()] = true
+					for _, pub := range []string{keys.HandlePath(d.Label) + ".pub", keys.PQPath(d.Label) + ".pub"} {
+						if p := keys.Parse(nimble.ReadTrim(pub)); p.Key != "" {
+							local[p.ID()] = true
+						}
 					}
 				}
 			}
@@ -78,6 +83,9 @@ func newList() *cobra.Command {
 					if k.Kind == "enclave" && k.Label == d.Label {
 						fmt.Printf("  %-36s %s%s\n", "enclave/"+k.Name, k.Type, mark(k))
 					}
+				}
+				for _, k := range keys.PostQuantum(d) {
+					fmt.Printf("  %-36s %s%s\n", keys.KindPQ+"/"+k.Name, k.Type+" (hosts whose OpenSSH accepts it)", mark(k))
 				}
 			}
 			nimble.Header("YubiKey backups — trusted in every domain")
@@ -142,6 +150,13 @@ func newEnclave() *cobra.Command {
 			On a new Mac a YubiKey backup gets you onto the hosts for that first nimble update all
 			(nimble update all --yubikey). Without a domain: the default domain (the first in
 			nimble.yaml), which every host without a domain: line belongs to.
+
+			With macOS 26 or later and the Xcode Command Line Tools, the Mac also gets a
+			post-quantum key for the label, once: ssh-mldsa87-p384, ML-DSA-87 in the Secure
+			Enclave and P-384 sealed for it (~/.ssh/id_mldsa87_p384_<label>, keys/pq/). Touch ID
+			confirms each use, as for the daily key; nimble agent signs with it. Every host
+			authorizes it, and ssh offers it first when the ssh of this Mac knows the type: a host
+			whose OpenSSH knows it too takes it, any other one gets the daily key next.
 		`),
 		Example: heredoc.Doc(`
 			nimble key enclave                              # the default domain
@@ -242,10 +257,17 @@ func newEnclave() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !added {
+			var made []string
+			if added {
+				made = append(made, "enclave/"+machine)
+			}
+			if postQuantumKey(label, machine) {
+				made = append(made, keys.KindPQ+"/"+machine)
+			}
+			if len(made) == 0 {
 				return nil
 			}
-			if err := nimble.Record("keys: add enclave/"+machine, "keys"); err != nil {
+			if err := nimble.Record("keys: add "+strings.Join(made, ", "), "keys"); err != nil {
 				return err
 			}
 			nimble.Step("roll it out: nimble update all")
@@ -427,6 +449,55 @@ func dropOldKey(c *config.Config, handle, key string) error {
 	sshConfig(c)
 	nimble.Say("removed the old daily key")
 	return keys.EndHandover(key)
+}
+
+// postQuantumKey makes this Mac's post-quantum key for label, once, and adds it to keys/pq/
+// as machine. It reports whether keys/ changed. Without macOS 26 or the Xcode Command Line
+// Tools it says why and goes on: the daily key works alone.
+func postQuantumKey(label, machine string) bool {
+	l, err := keys.LoadPQ(label)
+	switch {
+	case err == nil:
+		if err := keys.WritePQPublic(l, machine); err != nil {
+			nimble.Warn("post-quantum key: " + err.Error())
+			return false
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		nimble.Warn("post-quantum key: " + err.Error() + " — left as it is")
+		return false
+	default:
+		if v := macOSMajor(); v < 26 {
+			nimble.Step("no post-quantum key: it needs macOS 26 or later (this Mac: " + nimble.Output("sw_vers", "-productVersion") + ")")
+			return false
+		}
+		h, err := seal.BuildHelper(nimble.CacheDir("enclave-helper"))
+		if err != nil {
+			nimble.Warn("no post-quantum key: the enclave helper didn't build (xcode-select --install): " + err.Error())
+			return false
+		}
+		nimble.Step("create the post-quantum key " + nimble.Tilde(keys.PQPath(label)) + " (" + seal.CompositeType + ": ML-DSA-87 in the Secure Enclave, P-384 sealed for it)")
+		k, err := h.Create()
+		if err == nil {
+			err = keys.SavePQ(label, k, machine)
+		}
+		if err != nil {
+			nimble.Warn("no post-quantum key: " + err.Error())
+			return false
+		}
+	}
+	added, err := addToRepo(keys.PQPath(label)+".pub", keys.KindPQ, machine)
+	if err != nil {
+		nimble.Warn("post-quantum key: " + err.Error())
+		return false
+	}
+	return added
+}
+
+// macOSMajor is the major version of macOS (0 if unknown).
+func macOSMajor() int {
+	v, _, _ := strings.Cut(nimble.Output("sw_vers", "-productVersion"), ".")
+	n, _ := strconv.Atoi(strings.TrimSpace(v))
+	return n
 }
 
 // addToRepo copies a public key into keys/<kind>/<name>.pub unless it is already trusted.
@@ -782,10 +853,20 @@ func registerYubikey(keygen, name string) (bool, error) {
 func newRemove() *cobra.Command {
 	return &cobra.Command{
 		Use: "remove <name>", Short: "Remove a key from the registry (lost YubiKey, old Mac)", Args: cobra.MaximumNArgs(1),
+		Long: heredoc.Doc(`
+			Remove a key from keys/, and from every host at its next nimble update. The name of a
+			Mac's daily key (<machine>-<label>) also removes the post-quantum key of that Mac and
+			label; pq/<machine>-<label> removes only the post-quantum key. The last key that a
+			domain trusts is refused.
+		`),
 		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 			var out []string
 			for _, k := range keys.Repo() {
-				out = append(out, k.Name+"\t"+k.Kind)
+				if k.Kind == keys.KindPQ {
+					out = append(out, k.Kind+"/"+k.Name+"\t"+k.Kind)
+				} else {
+					out = append(out, k.Name+"\t"+k.Kind)
+				}
 			}
 			return out, cobra.ShellCompDirectiveNoFileComp
 		},
@@ -798,29 +879,27 @@ func newRemove() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var target *keys.Public
-			for _, k := range keys.Repo() {
-				if k.Name == name {
-					k := k
-					target = &k
-				}
-			}
-			if target == nil {
+			targets := removeTargets(keys.Repo(), name)
+			if len(targets) == 0 {
 				return errors.New("no key " + name + " (nimble key list)")
 			}
 			for _, d := range c.Domains {
-				if left := len(keys.Trusted(d)); left == 1 && (target.Kind == "yubikey" || target.Label == d.Label) {
+				if lastKey(keys.Trusted(d), targets) {
 					return errors.New("that's the last key domain " + d.Name + " trusts — add another one first, or you lose access")
 				}
 			}
-			if err := os.Remove(target.Path()); err != nil {
-				return err
+			var removed []string
+			for _, t := range targets {
+				if err := os.Remove(t.Path()); err != nil {
+					return err
+				}
+				nimble.Say("removed keys/" + t.Kind + "/" + t.Name + ".pub")
+				if err := keys.EndHandover(t.Kind + "/" + t.Name); err != nil { // nothing left to hand over to
+					return err
+				}
+				removed = append(removed, t.Kind+"/"+t.Name)
 			}
-			nimble.Say("removed keys/" + target.Kind + "/" + target.Name + ".pub")
-			if err := keys.EndHandover(target.Kind + "/" + target.Name); err != nil { // nothing left to hand over to
-				return err
-			}
-			if err := nimble.Record("keys: remove "+target.Kind+"/"+target.Name, "keys"); err != nil {
+			if err := nimble.Record("keys: remove "+strings.Join(removed, ", "), "keys"); err != nil {
 				return err
 			}
 			nimble.Step("revoke it on the hosts: nimble update all")
@@ -829,10 +908,43 @@ func newRemove() *cobra.Command {
 	}
 }
 
+// keyNames are the names nimble key remove takes: a post-quantum key as pq/<name>, because
+// its name is the name of its Mac's daily key.
 func keyNames() []string {
 	var names []string
 	for _, k := range keys.Repo() {
-		names = append(names, k.Name)
+		if k.Kind == keys.KindPQ {
+			names = append(names, k.Kind+"/"+k.Name)
+		} else {
+			names = append(names, k.Name)
+		}
 	}
 	return names
+}
+
+// removeTargets are the keys that nimble key remove name removes: every key named name (a
+// Mac's daily key and its post-quantum key), or the one key named kind/name.
+func removeTargets(repo []keys.Public, name string) []keys.Public {
+	var out []keys.Public
+	for _, k := range repo {
+		if k.Name == name || k.Kind+"/"+k.Name == name {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// lastKey reports whether removing targets leaves a domain that trusts keys now with none.
+func lastKey(trusted, targets []keys.Public) bool {
+	left := 0
+	for _, k := range trusted {
+		gone := false
+		for _, t := range targets {
+			gone = gone || (t.Kind == k.Kind && t.Name == k.Name)
+		}
+		if !gone {
+			left++
+		}
+	}
+	return len(trusted) > 0 && left == 0
 }

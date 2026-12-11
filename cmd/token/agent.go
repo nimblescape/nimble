@@ -113,6 +113,9 @@ func NewCmdAgent() *cobra.Command {
 				// sudo on a host — nimble makes itself, in a process of its own, its Touch ID
 				// dialog saying what for; every other key's go to macOS's agent (logged)
 				Answer: func(msg []byte, who string) []byte { return signFor(msg, who, log, enclaveSigner) },
+				// the post-quantum keys of this Mac are in no other agent: nimble lists them,
+				// and Answer signs with them in the enclave helper
+				Identities: pqIdentities,
 			}
 			nimble.Say("nimble agent at " + nimble.Tilde(socket))
 			if upstream != "" {

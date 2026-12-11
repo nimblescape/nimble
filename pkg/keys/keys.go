@@ -2,9 +2,11 @@
 //
 //	nimble.yaml domains                  domain → label of its daily Secure Enclave key
 //	keys/enclave/<mac>-<label>.pub       daily keys: one per Mac and label (Touch ID)
+//	keys/pq/<mac>-<label>.pub            post-quantum keys next to the daily keys (see PQPath)
 //	keys/yubikey/<name>.pub              backups: hardware keys in safes, trusted in every domain
 //
-// A host trusts the enclave keys of its domain's label (from every Mac) and all backups.
+// A host trusts the enclave keys of its domain's label (from every Mac) and all backups, and
+// the post-quantum keys of that label once its OpenSSH accepts their type.
 package keys
 
 import (
@@ -29,9 +31,9 @@ const SKProvider = "/usr/lib/ssh-keychain.dylib"
 // Public is one key file in keys/.
 type Public struct {
 	Name               string // file name without .pub
-	Kind               string // "enclave" or "yubikey"
-	Machine            string // enclave keys: the Mac
-	Label              string // enclave keys: the Secure Enclave label
+	Kind               string // "enclave", "pq" or "yubikey"
+	Machine            string // enclave and pq keys: the Mac
+	Label              string // enclave and pq keys: the daily key label
 	Type, Key, Comment string
 }
 
@@ -44,17 +46,17 @@ func (p Public) Line() string { return strings.TrimSpace(p.Type + " " + p.Key + 
 // Path is the key's file in the repo.
 func (p Public) Path() string { return nimble.RepoFile("keys", p.Kind, p.Name+".pub") }
 
-// Repo lists all keys in keys/enclave and keys/yubikey.
+// Repo lists all keys in keys/enclave, keys/pq and keys/yubikey.
 func Repo() []Public {
 	var out []Public
-	for _, kind := range []string{"enclave", "yubikey"} {
+	for _, kind := range []string{"enclave", KindPQ, "yubikey"} {
 		files, _ := filepath.Glob(nimble.RepoFile("keys", kind, "*.pub"))
 		sort.Strings(files)
 		for _, f := range files {
 			line, _, _ := strings.Cut(nimble.ReadTrim(f), "\n") // one key per file: further lines are not trusted
 			k := Parse(line)
 			k.Kind, k.Name = kind, strings.TrimSuffix(filepath.Base(f), ".pub")
-			if kind == "enclave" {
+			if kind == "enclave" || kind == KindPQ {
 				if i := strings.LastIndex(k.Name, "-"); i > 0 {
 					k.Machine, k.Label = k.Name[:i], k.Name[i+1:]
 				}
@@ -65,11 +67,12 @@ func Repo() []Public {
 	return out
 }
 
-// Trusted returns the keys a host of the domain accepts: its enclave label + all backups.
+// Trusted returns the keys every host of the domain accepts: its enclave label + all
+// backups. The post-quantum keys are apart (PostQuantum): not every OpenSSH accepts them.
 func Trusted(d config.Domain) []Public {
 	var out []Public
 	for _, k := range Repo() {
-		if k.Kind == "yubikey" || k.Label == d.Label {
+		if k.Kind == "yubikey" || (k.Kind == "enclave" && k.Label == d.Label) {
 			out = append(out, k)
 		}
 	}

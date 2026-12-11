@@ -10,9 +10,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newPQCheck checks the enclave helper of the post-quantum ssh key on this Mac. The key type,
-// ssh-mldsa87-p384, comes with an OpenSSH release that the supported systems don't ship yet,
-// so nimble doesn't make or use such keys; this check only shows that the helper works.
+// newPQCheck checks the enclave helper of the post-quantum ssh key on this Mac, with a
+// throwaway key: nimble key enclave makes the real one.
 func newPQCheck() *cobra.Command {
 	return &cobra.Command{
 		Use:    "pq-check",

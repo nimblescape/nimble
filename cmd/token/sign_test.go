@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -259,5 +261,88 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 	}
 	if !strings.Contains(sshdLog.String(), "Accepted publickey") || !strings.Contains(strings.Join(log, "\n"), "signed: log in as "+me.Username+" for ssh to 127.0.0.1") {
 		t.Errorf("sshd:\n%s\nagent: %v", sshdLog.String(), log)
+	}
+}
+
+// softPQ stands in for a post-quantum key of this Mac: an ssh-mldsa87-p384 key in memory.
+type softPQ struct {
+	pq  *mldsa.PrivateKey
+	ec  *ecdsa.PrivateKey
+	key seal.CompositeKey
+}
+
+func newSoftPQ(t *testing.T) softPQ {
+	t.Helper()
+	pq, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := ec.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return softPQ{pq: pq, ec: ec, key: seal.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}}
+}
+
+// signer signs as the enclave helper does, and records the Touch ID reason.
+func (k softPQ) signer(reasons *[]string) signer {
+	return signer{
+		has:   func([]byte) bool { return false },
+		hasPQ: func(blob []byte) bool { return bytes.Equal(blob, k.key.Blob()) },
+		signPQ: func(_, data []byte, reason string) ([]byte, error) {
+			*reasons = append(*reasons, reason)
+			m := seal.CompositeMessage(data)
+			pqSig, err := k.pq.Sign(nil, m, &mldsa.Options{Context: seal.CompositeLabel})
+			if err != nil {
+				return nil, err
+			}
+			h := sha512.Sum384(m)
+			r, s, err := ecdsa.Sign(rand.Reader, k.ec, h[:])
+			if err != nil {
+				return nil, err
+			}
+			rs := make([]byte, 96)
+			r.FillBytes(rs[:48])
+			s.FillBytes(rs[48:])
+			return seal.CompositeSignature(pqSig, rs)
+		},
+	}
+}
+
+// A sign request for a post-quantum key of this Mac is answered with its signature, the
+// Touch ID dialog saying what for; one for another such key goes on to macOS's agent.
+func TestSignForPQ(t *testing.T) {
+	k := newSoftPQ(t)
+	var reasons, log []string
+	login := append(append(sshString([]byte("sid")), 50), append(sshString([]byte("debian")), sshString([]byte("ssh-connection"))...)...)
+	req := append(append([]byte{agentcSignRequest}, sshString(k.key.Blob())...), append(sshString(login), 0, 0, 0, 0)...)
+	answer := signFor(req, "ssh to swan in iTerm", func(s string) { log = append(log, s) }, k.signer(&reasons))
+	if len(answer) < 5 || answer[0] != agentSignResponse || binary.BigEndian.Uint32(answer[1:]) != uint32(len(answer)-5) {
+		t.Fatalf("answer %x, log %v", answer, log)
+	}
+	if err := k.key.Verify(login, answer[5:]); err != nil {
+		t.Fatal(err)
+	}
+	if len(reasons) != 1 || reasons[0] != "log in as debian\nfor ssh to swan in iTerm" {
+		t.Errorf("reasons %q", reasons)
+	}
+	if !strings.Contains(strings.Join(log, "\n"), "signed: log in as debian for ssh to swan in iTerm") {
+		t.Errorf("log: %v", log)
+	}
+
+	other := newSoftPQ(t)
+	req2 := append(append([]byte{agentcSignRequest}, sshString(other.key.Blob())...), append(sshString(login), 0, 0, 0, 0)...)
+	if a := signFor(req2, "ssh to swan", func(string) {}, k.signer(&reasons)); a != nil {
+		t.Error("a post-quantum key that isn't this Mac's wasn't passed on")
+	}
+
+	failing := k.signer(&reasons)
+	failing.signPQ = func([]byte, []byte, string) ([]byte, error) { return nil, fmt.Errorf("Touch ID cancelled") }
+	if a := signFor(req, "ssh to swan", func(string) {}, failing); len(a) != 1 || a[0] != agentFailure {
+		t.Errorf("a cancelled Touch ID answered %x", a)
 	}
 }
