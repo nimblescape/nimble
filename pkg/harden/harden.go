@@ -101,7 +101,7 @@ func Run(userName, as string) error {
 			return err
 		}
 	}
-	if err := sshd(); err != nil { // 5. no root login, keys only
+	if err := sshd(); err != nil { // 5. no root login, keys only, post-quantum key exchange
 		return err
 	}
 	if err := rootKeys(); err != nil { // 6. root's authorized_keys, unused from here on
@@ -569,15 +569,27 @@ func NopasswdRule(line string) bool {
 	return t != "" && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "Defaults") && strings.Contains(t, "NOPASSWD")
 }
 
+// SSHDConf is nimble's sshd settings file: no root login, keys only, and only a post-quantum
+// hybrid key exchange. KexAlgorithms takes the classical key exchanges out of sshd's own
+// default list, by wildcard, so it holds on every OpenSSH nimble supports: what is left is
+// mlkem768x25519-sha256 and sntrup761x25519-sha512 from OpenSSH 10.0, and
+// sntrup761x25519-sha512@openssh.com from 9.x. A client without one of those can't connect.
+const SSHDConf = "# managed by nimble harden\n" +
+	"PermitRootLogin no\n" +
+	"PasswordAuthentication no\n" +
+	"KbdInteractiveAuthentication no\n" +
+	"# only post-quantum hybrid key exchange (mlkem768x25519, sntrup761x25519)\n" +
+	"KexAlgorithms -curve25519-*,ecdh-*,diffie-hellman-*\n"
+
 func sshd() error {
 	if !regexp.MustCompile(`(?m)^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf`).MatchString(nimble.ReadTrim("/etc/ssh/sshd_config")) {
 		nimble.Warn("/etc/ssh/sshd_config doesn't include sshd_config.d/*.conf — " + sshdConf + " won't apply")
 	}
-	want := "# managed by nimble harden\nPermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+	want := SSHDConf
 	if nimble.ReadTrim(sshdConf)+"\n" == want {
 		return nil
 	}
-	nimble.Say("sshd: no root login, keys only")
+	nimble.Say("sshd: no root login, keys only, post-quantum key exchange")
 	if err := os.WriteFile(sshdConf, []byte(want), 0o644); err != nil {
 		return err
 	}

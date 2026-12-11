@@ -436,7 +436,7 @@ In order:
 4. **Only the admin may sudo.** Other members of group `sudo` are removed, except those in `sudoAllowed`.
 5. **NOPASSWD rules.** Active `NOPASSWD` rules in `/etc/sudoers` and `/etc/sudoers.d/*` skip authentication, so sudo would never ask for the hardware key. On a terminal, harden offers to comment each one out (`# disabled by nimble harden (skipped authentication): …`). The original file is backed up to `/var/backups/nimble/`, the change is written atomically and validated with `visudo -c`, and restored if validation fails. Rules whose user is a `sudoAllowed` account are left alone. A declined rule stays and the audit keeps reporting it.
 6. **Root password** locked (`passwd -l root`).
-7. **sshd.** `/etc/ssh/sshd_config.d/10-nimble.conf` with `PermitRootLogin no`, `PasswordAuthentication no` and `KbdInteractiveAuthentication no`. The file is checked with `sshd -t` (removed again if sshd rejects it), then ssh is reloaded.
+7. **sshd.** `/etc/ssh/sshd_config.d/10-nimble.conf` with `PermitRootLogin no`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `KexAlgorithms -curve25519-*,ecdh-*,diffie-hellman-*`. The last one takes every classical key exchange out of sshd's default list, so sshd offers only post-quantum hybrids: `mlkem768x25519-sha256` and `sntrup761x25519-sha512` from OpenSSH 10.0, `sntrup761x25519-sha512@openssh.com` on OpenSSH 9.x (Debian 12, Ubuntu 24.04). A recorded session can't be decrypted later with a quantum computer. A client without one of these key exchanges can't connect; every OpenSSH from 9.0 has one. The file is checked with `sshd -t` (removed again if sshd rejects it), then ssh is reloaded.
 8. **Root's authorized_keys.** With root login off, `/root/.ssh/authorized_keys` is unused, but its keys would work again if root login were allowed; cloud images often put the default user's key there. On a terminal, harden offers to remove it (default yes); the original goes to `/var/backups/nimble/root_.ssh_authorized_keys` first (an earlier backup is never overwritten). The admin's key login is checked before harden runs, so this can't lock anyone out. A declined file stays and the audit keeps reporting it.
 9. **Audit.**
 
@@ -450,7 +450,7 @@ Every harden run ends by checking the effective configuration, whatever wrote it
 
 | Check | How | Wants |
 |---|---|---|
-| sshd | `sshd -T` for root, the admin and an ordinary user (Match blocks included) | no root login, no password or keyboard-interactive login, no empty passwords, public keys on. A finding names the file and line that set the value, or "sshd's default" |
+| sshd | `sshd -T` for root, the admin and an ordinary user (Match blocks included) | no root login, no password or keyboard-interactive login, no empty passwords, public keys on, only post-quantum hybrid key exchanges (`mlkem…`, `sntrup761…`). A finding names the file and line that set the value, or "sshd's default" |
 | root | `passwd -S root` | locked |
 | uid 0 | `/etc/passwd` | no account but root |
 | empty passwords | `/etc/shadow` | none |

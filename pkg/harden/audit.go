@@ -51,7 +51,7 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 			add(false, "sshd", "sshd -T failed — the config may not even load: "+err.Error())
 			break
 		}
-		for _, bad := range SSHDViolations(string(out), want) {
+		for _, bad := range append(SSHDViolations(string(out), want), KexViolations(string(out))...) {
 			if who[bad] == nil {
 				order = append(order, bad)
 			}
@@ -62,7 +62,7 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 		add(false, "sshd", bad+" (for "+strings.Join(who[bad], ", ")+")"+culprit(strings.Fields(bad)[0]))
 	}
 	if !hasBad(f, "sshd") {
-		add(true, "sshd", "effective config: no root login, keys only, no empty passwords")
+		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, post-quantum key exchange only")
 	}
 
 	// accounts
@@ -135,6 +135,35 @@ func SSHDViolations(out string, want map[string]string) []string {
 	}
 	sort.Strings(bad)
 	return bad
+}
+
+// KexViolations reads the key exchanges sshd -T offers and reports the ones that are not a
+// post-quantum hybrid (ML-KEM or Streamlined NTRU Prime, each combined with a classical
+// exchange): those a recorded session could be decrypted from later.
+func KexViolations(out string) []string {
+	var classical []string
+	for _, l := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if !ok || !strings.EqualFold(k, "kexalgorithms") {
+			continue
+		}
+		for _, a := range strings.Split(strings.TrimSpace(v), ",") {
+			if a != "" && !PostQuantumKex(a) {
+				classical = append(classical, a)
+			}
+		}
+	}
+	if len(classical) == 0 {
+		return nil
+	}
+	return []string{"kexalgorithms " + strings.Join(classical, ",") + ", want post-quantum hybrids only"}
+}
+
+// PostQuantumKex reports whether a key exchange of OpenSSH is a post-quantum hybrid:
+// mlkem768x25519-sha256, mlkem768nistp256-sha256, sntrup761x25519-sha512 and its
+// @openssh.com name.
+func PostQuantumKex(name string) bool {
+	return strings.HasPrefix(name, "mlkem") || strings.HasPrefix(name, "sntrup761")
 }
 
 // culprit names the sshd config lines that set key, so a failure points at the file to fix.
