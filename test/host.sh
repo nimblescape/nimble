@@ -66,6 +66,13 @@ for image in "${images[@]}"; do
   root 'test "$(cut -d" " -f1 /usr/local/share/pam_rssh.version)" = "'"$(cat pkg/harden/module/VERSION)"'"' || fail "pam_rssh marker"
   root 'id -nG other | grep -qvw sudo' || fail "other is still in group sudo"
   ok "sshd, PAM, keys, sudo group"
+  # nimble uses the post-quantum ssh key once the release's own OpenSSH accepts its type: this
+  # line, in the weekly Distros run too, shows when a supported release does
+  pq=no
+  root 'sshd -T 2>/dev/null | grep -i "^pubkeyacceptedalgorithms " | cut -d" " -f2 | tr , "\n" | grep -qx ssh-mldsa87-p384' && pq=yes
+  info="$(root 'ssh -V 2>&1'), accepts ssh-mldsa87-p384: $pq"
+  echo "  info $info"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- \`$image\` $arch: $info" >>"$GITHUB_STEP_SUMMARY"
 
   # 2. the module: sudo through the agent (no password), the password without it, nothing else
   # (not sudo -n: it gives up before PAM is asked)

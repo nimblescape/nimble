@@ -31,7 +31,7 @@ func NewCmdKey() *cobra.Command {
 			change, nimble update all adds new keys there and revokes removed ones.
 		`),
 	}
-	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove())
+	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove(), newPQCheck())
 	return cmd
 }
 

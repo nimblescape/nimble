@@ -480,6 +480,16 @@ The `sudo` level checks only the admin's sudo rights (no NOPASSWD), PAM and the 
 - **`nimble key list`** shows the keys per domain, the YubiKey backups, this Mac's Secure Enclave keys with their validity, and the handovers in progress with the hosts still waiting.
 - **Domains**: `nimble domain create <name> [--label L]` adds one (the label defaults to the name, with `_` for `-`: a label has no `-`, because it ends the file name `keys/enclave/<machine>-<label>.pub`). Domains that share a label trust the same daily keys; a label of its own separates them.
 
+### The post-quantum ssh key (prepared, not in use)
+
+The next daily key is a post-quantum key of the OpenSSH type `ssh-mldsa87-p384` ([draft-ietf-sshm-composite-sigs](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/)). It is two keys, ML-DSA-87 and P-384, and both sign every login. nimble uses the OpenSSH that the supported systems ship and adds nothing to it. So nimble uses the new key on a host only when that host's own OpenSSH accepts the type, and on a workstation only when its own `ssh` does. The OpenSSH source accepts the type by default since 2026-12-07, but no release has it yet. The host test prints for each release whether its OpenSSH accepts the type, and the weekly Distros run lists this in its summary.
+
+What is ready:
+
+- The package `seal` writes and reads the key and the signature (`seal/composite.go`) and verifies a signature with Go's `crypto/mldsa`. Its tests check the example key of the draft and a signature that OpenSSH made.
+- The enclave helper `seal/helper/main.swift` keeps the key on a Mac. The ML-DSA-87 key is in the Secure Enclave. The P-384 key is sealed for a P-256 key of the Secure Enclave, because the Secure Enclave has no P-384. One Touch ID unlocks both keys for one signature. nimble compiles the helper with `swiftc` from the Xcode Command Line Tools and signs it ad hoc. The helper needs macOS 26 or later.
+- `nimble key pq-check` (hidden) builds the helper, makes a throwaway key and signs with it twice: the second time with a second build of the helper. It shows that the helper works and that a key is not bound to the binary that made it. Nothing is kept.
+
 ## Tokens
 
 A token is a secret such as the API key of a provider. nimble keeps it in one of two forms:
