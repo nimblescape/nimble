@@ -85,7 +85,7 @@ func newList() *cobra.Command {
 					}
 				}
 				for _, k := range keys.PostQuantum(d) {
-					fmt.Printf("  %-36s %s%s\n", keys.KindPQ+"/"+k.Name, k.Type+" (hosts whose OpenSSH accepts it)", mark(k))
+					fmt.Printf("  %-36s %s%s\n", keys.KindPQ+"/"+k.Name, k.Type+" (used where ssh and sshd know the type)", mark(k))
 				}
 			}
 			nimble.Header("YubiKey backups — trusted in every domain")
