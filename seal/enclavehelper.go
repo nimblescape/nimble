@@ -1,0 +1,206 @@
+package seal
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The enclave helper keeps the post-quantum ssh keys (CompositeType) of a Mac. CryptoKit
+// has the Secure Enclave keys for ML-DSA only in Swift, so the helper is a small Swift
+// program, helper/main.swift, which describes its requests. nimble compiles it on the Mac
+// with swiftc from the Xcode Command Line Tools and signs it ad hoc: no developer account.
+// One run answers one request; a signature asks for Touch ID once, for both keys.
+
+//go:embed helper/main.swift
+var helperSource []byte
+
+// HelperName is the file name of the compiled helper.
+const HelperName = "nimble-enclave"
+
+// Helper runs the compiled enclave helper at Path.
+type Helper struct{ Path string }
+
+// HelperDir is the folder in dir for the helper of this source: a new source builds anew.
+func HelperDir(dir string) string {
+	sum := sha256.Sum256(helperSource)
+	return filepath.Join(dir, hex.EncodeToString(sum[:6]))
+}
+
+// BuildHelper returns the helper in HelperDir(dir), and compiles it there first when it
+// isn't there. Only on a Mac with the Xcode Command Line Tools.
+func BuildHelper(dir string) (Helper, error) {
+	return buildHelper(HelperDir(dir), helperSource)
+}
+
+func buildHelper(dir string, source []byte) (Helper, error) {
+	h := Helper{Path: filepath.Join(dir, HelperName)}
+	if _, err := os.Stat(h.Path); err == nil {
+		return h, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return Helper{}, err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".build-")
+	if err != nil {
+		return Helper{}, err
+	}
+	defer os.RemoveAll(tmp)
+	src := filepath.Join(tmp, "main.swift")
+	if err := os.WriteFile(src, source, 0o600); err != nil {
+		return Helper{}, err
+	}
+	bin := filepath.Join(tmp, HelperName)
+	for _, args := range [][]string{
+		{"xcrun", "swiftc", "-O", "-o", bin, src},
+		{"codesign", "--force", "--sign", "-", bin}, // ad hoc
+	} {
+		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+			return Helper{}, fmt.Errorf("%s: %v\n%s", strings.Join(args[:2], " "), err, bytes.TrimSpace(out))
+		}
+	}
+	if err := os.Remove(src); err != nil {
+		return Helper{}, err
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		if _, statErr := os.Stat(h.Path); statErr == nil {
+			return h, nil // another nimble built it meanwhile
+		}
+		return Helper{}, err
+	}
+	return h, nil
+}
+
+// HelperKey is a post-quantum ssh key of a Mac, as the enclave helper makes it. MLDSAKey and
+// SealerKey are the Secure Enclave's encrypted handles of its keys and work only on that
+// Mac; SealedP384 opens only with SealerKey. The file that holds it stays on the Mac.
+type HelperKey struct {
+	MLDSAKey    []byte `json:"mldsaKey"`
+	MLDSAPublic []byte `json:"mldsaPublic"`
+	SealerKey   []byte `json:"sealerKey"`
+	SealedP384  []byte `json:"sealedP384"`
+	P384Public  []byte `json:"p384Public"`
+}
+
+// Public is the key's public part.
+func (k HelperKey) Public() CompositeKey {
+	return CompositeKey{MLDSA: k.MLDSAPublic, P384: k.P384Public}
+}
+
+// Create makes a new key: an ML-DSA-87 key and a P-256 sealer key in the Secure Enclave,
+// and a P-384 key sealed for the sealer key. No Touch ID.
+func (h Helper) Create() (HelperKey, error) {
+	var k HelperKey
+	if err := h.run(map[string]any{"op": "create"}, &k, time.Minute); err != nil {
+		return HelperKey{}, err
+	}
+	if _, err := ParseCompositeKey(k.Public().Blob()); err != nil {
+		return HelperKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
+	}
+	return k, nil
+}
+
+// Sign returns the ssh signature blob of data. Touch ID asks once, with reason as the text
+// of its dialog. nimble checks the signature before it returns it.
+func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
+	req := map[string]any{
+		"op": "sign", "reason": reason,
+		"mldsaKey": k.MLDSAKey, "mldsaPublic": k.MLDSAPublic,
+		"sealerKey": k.SealerKey, "sealedP384": k.SealedP384, "p384Public": k.P384Public,
+		"message": CompositeMessage(data), "context": []byte(CompositeLabel),
+	}
+	var answer struct {
+		MLDSA []byte `json:"mldsaSignature"`
+		P384  []byte `json:"p384Signature"`
+	}
+	if err := h.run(req, &answer, 3*time.Minute); err != nil { // Touch ID waits for the user
+		return nil, err
+	}
+	sig, err := CompositeSignature(answer.MLDSA, answer.P384)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.Public().Verify(data, sig); err != nil {
+		return nil, fmt.Errorf("the helper's signature does not verify: %w", err)
+	}
+	return sig, nil
+}
+
+// run sends one request and reads its answer.
+func (h Helper) run(req, answer any, timeout time.Duration) error {
+	in, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, h.Path)
+	cmd.Stdin = bytes.NewReader(in)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, runErr := cmd.Output()
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(out, &failure) == nil && failure.Error != "" {
+		return errors.New("the enclave helper: " + failure.Error)
+	}
+	if runErr != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("the enclave helper: %v: %s", runErr, msg)
+		}
+		return fmt.Errorf("the enclave helper: %w", runErr)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(answer); err != nil {
+		return fmt.Errorf("the enclave helper sent a malformed answer: %w", err)
+	}
+	return nil
+}
+
+// CheckHelper checks the enclave helper on this Mac. It builds the helper in dir, makes a
+// throwaway key and signs with it (Touch ID). Then a second build of the helper, a binary
+// with another code signature, signs with the same key (Touch ID again): if it can, the keys
+// are not bound to the binary that made them, and a new nimble release keeps them. log gets
+// one line for each step. Nothing is kept: a Secure Enclave key of CryptoKit lives only in
+// its handle.
+func CheckHelper(dir string, log func(string)) error {
+	h, err := BuildHelper(dir)
+	if err != nil {
+		return err
+	}
+	log("helper: " + h.Path)
+	k, err := h.Create()
+	if err != nil {
+		return err
+	}
+	log("made a throwaway " + CompositeType + " key: ML-DSA-87 in the Secure Enclave, P-384 sealed for it")
+	data := []byte("nimble key pq-check")
+	if _, err := h.Sign(k, data, "check nimble's post-quantum ssh key (1 of 2)"); err != nil {
+		return err
+	}
+	log("signed with both parts after one Touch ID, and the signature verifies")
+	other := filepath.Join(dir, "check")
+	_ = os.RemoveAll(other)
+	defer os.RemoveAll(other)
+	h2, err := buildHelper(other, append(bytes.Clone(helperSource), "\n// a second build, for nimble key pq-check\n"...))
+	if err != nil {
+		return err
+	}
+	if _, err := h2.Sign(k, data, "check nimble's post-quantum ssh key (2 of 2)"); err != nil {
+		return fmt.Errorf("a second build of the helper can't use the key, so a key is bound to the binary that made it: %w", err)
+	}
+	log("a second build of the helper signed with the same key: a key is not bound to the binary")
+	return nil
+}
