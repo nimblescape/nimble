@@ -5,8 +5,9 @@
 //   - the sealing keys of nimble token (ML-KEM-1024 + P-384): the ML-KEM-1024 key is in the
 //     Secure Enclave.
 //
-// The P-384 key of both is sealed for a P-256 key of the Secure Enclave and is opened only
-// inside this process, for one use.
+// The P-384 key of both is sealed for a P-256 key of the Secure Enclave and is opened inside
+// this process, for one use. Only the request sign-unseal gives it out: to the caller, for one
+// signature of its own.
 //
 // nimble compiles this file on the Mac with swiftc and signs the result ad hoc. It needs
 // macOS 26 or later: the Secure Enclave keys for ML-DSA and ML-KEM came with it.
@@ -23,6 +24,12 @@
 //     -> {"mldsaSignature", "p384Signature"}
 //        Touch ID asks once, with reason as its text. ML-DSA-87 signs message with context.
 //        P-384 signs message (ECDSA over SHA-384); p384Signature is r || s, 48 bytes each.
+//   {"op":"sign-unseal", "reason", the five fields of create, "message", "context"}
+//     -> {"mldsaSignature", "p384Key"}
+//        Touch ID asks once, with reason as its text. ML-DSA-87 signs message with context,
+//        as in sign. p384Key is the opened P-384 key (its 48-byte scalar), checked against
+//        p384Public: the caller signs with it itself and clears it. The helper makes no
+//        P-384 signature and clears its own copy.
 //   {"op":"create-seal"}
 //     -> {"kemKey", "kemPublic", "sealerKey", "sealedP384", "p384Public"}
 //        No Touch ID. The keys are new. kemKey and sealerKey work only on this Mac.
@@ -167,14 +174,18 @@ func createSeal() throws -> [String: Data] {
     ]
 }
 
-func sign(_ request: Request) async throws -> [String: Data] {
+// openSSHKey opens both keys of an ssh key under one Touch ID: the ML-DSA-87 key of the
+// Secure Enclave and the sealed P-384 key, each checked against its public key. The caller
+// clears scalar after its use.
+func openSSHKey(_ request: Request, _ op: String) async throws
+    -> (mldsa: SecureEnclave.MLDSA87.PrivateKey, p384: P384.Signing.PrivateKey, scalar: Data)
+{
     guard let reason = request.reason, !reason.isEmpty,
         let mldsaKey = request.mldsaKey, let mldsaPublic = request.mldsaPublic,
         let sealerKey = request.sealerKey, let sealed = request.sealedP384,
-        let p384Public = request.p384Public, let message = request.message,
-        let context = request.context
+        let p384Public = request.p384Public, request.message != nil, request.context != nil
     else {
-        throw Failure(message: "malformed sign request")
+        throw Failure(message: "malformed \(op) request")
     }
     let auth = try await authenticate(reason)
     let mldsa = try SecureEnclave.MLDSA87.PrivateKey(
@@ -185,14 +196,35 @@ func sign(_ request: Request) async throws -> [String: Data] {
     let sealer = try SecureEnclave.P256.KeyAgreement.PrivateKey(
         dataRepresentation: sealerKey, authenticationContext: auth)
     var scalar = try unseal(sealed, with: sealer, sealData(sshKind, mldsaPublic, p384Public))
-    defer { scalar.resetBytes(in: 0..<scalar.count) }
-    let p384 = try P384.Signing.PrivateKey(rawRepresentation: scalar)
-    guard p384.publicKey.x963Representation == p384Public else {
-        throw Failure(message: "the sealed P-384 key does not match the public key")
+    do {
+        let p384 = try P384.Signing.PrivateKey(rawRepresentation: scalar)
+        guard p384.publicKey.x963Representation == p384Public else {
+            throw Failure(message: "the sealed P-384 key does not match the public key")
+        }
+        return (mldsa, p384, scalar)
+    } catch {
+        scalar.resetBytes(in: 0..<scalar.count)
+        throw error
     }
+}
+
+func sign(_ request: Request) async throws -> [String: Data] {
+    var key = try await openSSHKey(request, "sign")
+    defer { key.scalar.resetBytes(in: 0..<key.scalar.count) }
+    let message = request.message ?? Data()
     return [
-        "mldsaSignature": try mldsa.signature(for: message, context: context),
-        "p384Signature": try p384.signature(for: message).rawRepresentation,
+        "mldsaSignature": try key.mldsa.signature(for: message, context: request.context ?? Data()),
+        "p384Signature": try key.p384.signature(for: message).rawRepresentation,
+    ]
+}
+
+func signUnseal(_ request: Request) async throws -> [String: Data] {
+    var key = try await openSSHKey(request, "sign-unseal")
+    defer { key.scalar.resetBytes(in: 0..<key.scalar.count) }
+    return [
+        "mldsaSignature": try key.mldsa.signature(
+            for: request.message ?? Data(), context: request.context ?? Data()),
+        "p384Key": Data(key.scalar),
     ]
 }
 
@@ -237,6 +269,8 @@ do {
         answer = try create()
     case "sign":
         answer = try await sign(request)
+    case "sign-unseal":
+        answer = try await signUnseal(request)
     case "create-seal":
         answer = try createSeal()
     case "decapsulate":

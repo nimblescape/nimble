@@ -37,7 +37,7 @@ func fakeHelper(mode string) {
 		Reason                  string
 		MLDSAKey, SealedP384    []byte
 		MLDSAPublic, P384Public []byte
-		Message, Context        []byte
+		Message, Context        *[]byte // nil when missing or null, as the helper reads them
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		fail("malformed request")
@@ -50,24 +50,32 @@ func fakeHelper(mode string) {
 		q, _ := ec.PublicKey.Bytes()
 		answer(map[string][]byte{"mldsaKey": pq.Bytes(), "mldsaPublic": pq.PublicKey().Bytes(),
 			"sealerKey": []byte("fake"), "sealedP384": d, "p384Public": q}, 0)
-	case "sign":
-		if req.Reason == "" {
-			fail("malformed sign request")
+	case "sign", "sign-unseal":
+		if req.Reason == "" || req.Message == nil || req.Context == nil {
+			fail("malformed " + req.Op + " request")
 		}
 		pq, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), req.MLDSAKey)
 		if err != nil {
 			fail(err.Error())
 		}
-		ec, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), req.SealedP384)
+		scalar := req.SealedP384
+		if mode == "wrong-p384" {
+			other, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+			scalar, _ = other.Bytes()
+		}
+		ec, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), scalar)
 		if err != nil {
 			fail(err.Error())
 		}
-		ctx := string(req.Context)
+		message, ctx := *req.Message, string(*req.Context)
 		if mode == "wrong-context" {
 			ctx = "other"
 		}
-		pqSig, _ := pq.Sign(nil, req.Message, &mldsa.Options{Context: ctx})
-		h := sha512.Sum384(req.Message)
+		pqSig, _ := pq.Sign(nil, message, &mldsa.Options{Context: ctx})
+		if req.Op == "sign-unseal" {
+			answer(map[string][]byte{"mldsaSignature": pqSig, "p384Key": scalar}, 0)
+		}
+		h := sha512.Sum384(message)
 		r, s, _ := ecdsa.Sign(rand.Reader, ec, h[:])
 		rs := make([]byte, 96)
 		r.FillBytes(rs[:48])
@@ -115,6 +123,53 @@ func TestHelperSignatureChecked(t *testing.T) {
 	}
 	if _, err := fakeHelperFor(t, "wrong-context").Sign(k, []byte("data"), "reason"); err == nil || !strings.Contains(err.Error(), "ML-DSA-87") {
 		t.Fatalf("a wrong signature: %v", err)
+	}
+}
+
+// SignUnseal gives the ML-DSA-87 signature and the P-384 key, and the caller signs with
+// the P-384 key itself: here as the terminal login of nimbleSEC does, with an empty context.
+func TestHelperSignUnseal(t *testing.T) {
+	h := fakeHelperFor(t, "ok")
+	k, err := h.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := append([]byte("nimbleSEC login 1\x00"), bytes.Repeat([]byte{7}, 64)...)
+	sig, key, err := h.SignUnseal(k, message, nil, "log in to grizzly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq, ec, err := k.Public().keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mldsa.Verify(pq, message, sig, &mldsa.Options{}); err != nil {
+		t.Fatalf("the ML-DSA-87 signature: %v", err)
+	}
+	digest := sha512.Sum384(message)
+	p384Sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ecdsa.VerifyASN1(ec, digest[:], p384Sig) {
+		t.Fatal("a signature of the opened P-384 key does not verify with the public key")
+	}
+}
+
+// nimble checks both parts before it hands them out: the ML-DSA-87 signature and the
+// P-384 key.
+func TestHelperSignUnsealChecked(t *testing.T) {
+	k, err := fakeHelperFor(t, "ok").Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, want := range map[string]string{"wrong-context": "ML-DSA-87", "wrong-p384": "P-384"} {
+		if _, key, err := fakeHelperFor(t, mode).SignUnseal(k, []byte("data"), []byte("ctx"), "reason"); err == nil || key != nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+	if _, _, err := fakeHelperFor(t, "ok").SignUnseal(k, []byte("data"), nil, ""); err == nil || !strings.Contains(err.Error(), "malformed sign-unseal request") {
+		t.Fatalf("an empty reason: %v", err)
 	}
 }
 

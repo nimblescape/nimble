@@ -494,6 +494,8 @@ Tested on 2026-12-11: OpenSSH 9.2p1 (Debian 12), 10.0p2 (Debian 13), 9.6p1 (Ubun
 
 The package `seal` writes and reads the key and the signature (`seal/composite.go`) and verifies a signature with Go's `crypto/mldsa`. Its tests check the example key of the draft and a signature that OpenSSH made. The host test prints for each release whether its OpenSSH accepts the type, and the weekly Distros run lists this in its summary. `nimble key pq-check` (hidden) builds the helper, makes a throwaway key and signs with it twice: the second time with a second build of the helper. It shows that the helper works and that a key is not bound to the binary that made it.
 
+Another Go program can use the same key with the helper (`seal.BuildHelper`). `Helper.Sign` makes the ssh signature. `Helper.SignUnseal` is for a program that makes the P-384 signature itself: after one Touch ID, the helper signs a message with the ML-DSA-87 key and gives the opened P-384 key to the program, for one signature. The helper makes no P-384 signature then. nimble checks the ML-DSA-87 signature and the P-384 key against the public key before it returns them. The terminal login of nimblesec uses it.
+
 ## Tokens
 
 A token is a secret such as the API key of a provider. nimble keeps it in one of two forms:
