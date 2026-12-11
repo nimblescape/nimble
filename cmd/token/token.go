@@ -15,6 +15,7 @@ import (
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/pkg/setup"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
@@ -549,7 +550,10 @@ func newRemove() *cobra.Command {
 				return err
 			}
 			nimble.Say("deleted " + nimble.Tilde(t.Path))
-			return record("tokens: remove "+t.Name, t.Path)
+			// its program in ~/.local/bin and git's credential helper go with it: left behind,
+			// they would ask for a token that is gone, and the command and git would fail
+			err = errors.Join(setup.TokenShims(), setup.GitHelpers())
+			return errors.Join(err, record("tokens: remove "+t.Name, t.Path))
 		},
 	}
 }

@@ -551,7 +551,7 @@ nimble reaches the Secure Enclave through the Security framework of macOS, witho
 - **`nimble token seal <name|path> [key=value…]`** seals a token in clear text in its place, for example the file of another program: `nimble token seal ~/.nimblesec/nimblescape.io/cherry provider=cherry domain=nimblescape.io`.
 - **`nimble token print <name|path>`** writes the secret to stdout (a line break only on a terminal). **`nimble token run <name|path>=<VARIABLE>… -- <command>`** puts the secrets into environment variables and runs the command in place of nimble.
 - **`nimble token reseal [name|path|folder…]`** opens each sealed token and seals it again for the keys registered now: after a new Mac's `token key enclave`, or a `token key remove`. Without arguments it takes every token whose keys differ.
-- **`nimble token list [folder…]`** shows the tokens, their labels, their recipients and which of those this machine reaches. **`nimble token remove`** deletes one.
+- **`nimble token list [folder…]`** shows the tokens, their labels, their recipients and which of those this machine reaches. **`nimble token remove`** deletes one, with its program in `~/.local/bin` and git's credential helper on this machine: the command and git are back to their own login (`gh auth login`). The other machines drop theirs with `nimble update`, after `nimble push`.
 - **`nimble token setup`** does on a Mac what `nimble apply` does for tokens there (see [Set up by nimble](#set-up-by-nimble)).
 
 Every command takes a name (`~/.config/nimble/tokens` first, then `tokens/`) or a path.
