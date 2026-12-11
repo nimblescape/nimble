@@ -17,13 +17,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// sealLabel is the label of the sealing key in the Secure Enclave of a Mac.
-const sealLabel = "nimble-seal"
-
-// defaultKeyType is the sc_auth key type of a sealing key: P-256 in the Secure Enclave,
-// like the daily ssh key.
-const defaultKeyType = "p-256-ne"
-
 var keyNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 func newKey() *cobra.Command {
@@ -34,33 +27,33 @@ func newKey() *cobra.Command {
 			keys/seal/ in the config repo lists the public keys that nimble seals tokens for:
 			keys/seal/enclave/<machine>.yaml for the sealing key in the Secure Enclave of a
 			Mac (Touch ID), keys/seal/yubikey/<name>.yaml for a YubiKey (PIN and touch). They
-			are other keys than the ssh keys of nimble key: a sealing key runs a key agreement,
-			which a signing key can't. After a change, nimble token reseal seals the tokens for
-			the keys registered then.
+			are other keys than the ssh keys of nimble key: a sealing key is an ML-KEM-1024 +
+			P-384 key, which opens what was sealed for it. After a change, nimble token reseal
+			seals the tokens for the keys registered then.
 		`),
 	}
-	var keyType string
 	enclave := &cobra.Command{
 		Use: "enclave", Short: "Create and register the sealing key of this Mac (Secure Enclave)", Args: cobra.NoArgs,
 		Long: heredoc.Doc(`
-			Create a key in the Secure Enclave of this Mac (sc_auth create-ctk-identity, label
-			nimble-seal, Touch ID for every use) unless it has one, check with one Touch ID that
-			it runs the key agreement, and register its public key in
+			Create the sealing key of this Mac unless it has one: an ML-KEM-1024 key in its
+			Secure Enclave and a P-384 key that the Secure Enclave seals, both used after one
+			Touch ID. The enclave helper makes and uses them; it needs macOS 26 or later and
+			the Xcode Command Line Tools. The key's file stays on this Mac in
+			~/.config/nimble/keys/. A test with one Touch ID shows that the key opens what is
+			sealed for it, then its public key is registered in
 			keys/seal/enclave/<machine>.yaml. Then nimble token reseal on a machine that opens
 			the tokens seals them for this Mac too.
 		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !seal.EnclaveSupported() {
-				return errors.New("a Secure Enclave key needs a Mac — on Linux register a YubiKey: nimble token key yubikey <name>")
+			if err := seal.EnclaveSupported(); err != nil {
+				return fmt.Errorf("%w — on Linux register a YubiKey: nimble token key yubikey <name>", err)
 			}
 			if err := nimble.Editable(); err != nil {
 				return err
 			}
-			return enclaveKey(keyType)
+			return enclaveKey()
 		},
 	}
-	enclave.Flags().StringVar(&keyType, "key-type", defaultKeyType, "the sc_auth key type")
-	_ = enclave.Flags().MarkHidden("key-type")
 
 	yubikey := &cobra.Command{
 		Use: "yubikey <name>", Short: "Register a YubiKey as a sealing key (FIDO2, PIN and touch)", Args: cobra.MaximumNArgs(1),
@@ -106,27 +99,23 @@ func newKeyList() *cobra.Command {
 			if len(rs) == 0 {
 				nimble.Step("none yet: nimble token key enclave (a Mac), nimble token key yubikey <name>")
 			}
-			local, _ := seal.EnclaveKeys()
 			for _, r := range rs {
 				mark := ""
-				for _, k := range local {
-					if bytes.Equal(k.Public, r.Public) {
-						mark = nimble.Green("  ← this Mac")
-					}
+				if seal.HasEnclaveKey(r) {
+					mark = nimble.Green("  ← this Mac")
 				}
 				fmt.Printf("  %-36s %s%s\n", r.Name, r.Kind, mark)
 			}
-			if seal.EnclaveSupported() {
-				nimble.Header("This Mac's token keys (Secure Enclave, smart cards)")
-				if len(local) == 0 {
-					nimble.Step("none")
-				}
+			if local := seal.EnclaveKeys(); len(local) > 0 {
+				nimble.Header("This Mac's sealing keys (Secure Enclave, " + nimble.Tilde(seal.LocalKeysDir()) + ")")
 				for _, k := range local {
-					agree := nimble.Red("no key agreement")
-					if k.KeyExchange {
-						agree = nimble.Green("key agreement")
+					name := nimble.Red("not registered")
+					for _, r := range rs {
+						if seal.HasEnclaveKey(r) && bytes.Equal(r.Handle, k.ID) {
+							name = r.Name
+						}
 					}
-					fmt.Printf("  %-20s %-22s %s  %s\n", k.Label, k.Token, agree, hex.EncodeToString(k.Hash))
+					fmt.Printf("  %s.enclave  %s\n", hex.EncodeToString(k.ID), name)
 				}
 			}
 			return nil
@@ -135,63 +124,32 @@ func newKeyList() *cobra.Command {
 }
 
 // enclaveKey makes sure this Mac has a sealing key in its Secure Enclave and registers it.
-func enclaveKey(keyType string) error {
+func enclaveKey() error {
 	machine := hosts.MachineName()
 	name := "enclave/" + machine
 	have, err := seal.Recipients()
 	if err != nil {
 		return err
 	}
-	keys, err := seal.EnclaveKeys()
+	for _, r := range have { // registered already, and here
+		if seal.HasEnclaveKey(r) {
+			nimble.Step("this Mac's sealing key is registered as " + r.Name)
+			return nil
+		}
+	}
+	path := filepath.Join(seal.KeysDir(), "enclave", machine+".yaml")
+	if nimble.Exists(path) {
+		return fmt.Errorf("keys/seal/%s.yaml is another Mac's key or a lost one — nimble token key remove %s first", name, name)
+	}
+	nimble.Step("create the sealing key in the Secure Enclave (ML-KEM-1024, P-384 sealed by it, Touch ID for every use)")
+	r, err := seal.NewEnclaveKey(name)
 	if err != nil {
 		return err
 	}
-	for _, r := range have { // registered already, and here
-		for _, k := range keys {
-			if r.Kind == seal.KindEnclave && bytes.Equal(k.Public, r.Public) && k.KeyExchange {
-				nimble.Step("this Mac's sealing key is registered as " + r.Name)
-				return nil
-			}
-		}
-	}
-	var key *seal.EnclaveKey
-	for i, k := range keys {
-		if k.Label == sealLabel && k.KeyExchange && k.Public != nil {
-			key = &keys[i]
-		}
-	}
-	if key == nil {
-		label := sealLabel
-		for _, k := range keys {
-			if k.Label == label { // one that can't agree keys: a new one with a label of its own
-				label = sealLabel + "-" + keyType
-			}
-		}
-		nimble.Step("create the sealing key " + label + " in the Secure Enclave (" + keyType + ", Touch ID for every use)")
-		if err := nimble.Run("sc_auth", "create-ctk-identity", "-l", label, "-k", keyType, "-t", "bio"); err != nil {
-			return err
-		}
-		if keys, err = seal.EnclaveKeys(); err != nil {
-			return err
-		}
-		for i, k := range keys {
-			if k.Label == label {
-				key = &keys[i]
-			}
-		}
-		if key == nil {
-			return errors.New("macOS doesn't list the new key " + label + " (nimble token key list)")
-		}
-		if !key.KeyExchange || key.Public == nil {
-			return fmt.Errorf("the new Secure Enclave key %s (%s) can't run a key agreement on this Mac — please report this with the output of nimble token key list", label, keyType)
-		}
-	}
-	r := key.Recipient(name)
-	nimble.Step("test the key: one key agreement (Touch ID)")
+	nimble.Step("test the key: open one test seal (Touch ID)")
 	if err := seal.Probe(r); err != nil {
-		return fmt.Errorf("the sealing key %s failed its test: %w", key.Label, err)
+		return fmt.Errorf("the new sealing key failed its test: %w", err)
 	}
-	path := keyPath(r)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -254,11 +212,11 @@ func yubikeyKey(name string) error {
 func newKeyCheck() *cobra.Command {
 	return &cobra.Command{
 		Use:   "check [name…]",
-		Short: "Test the sealing keys of this machine: one key agreement each (Touch ID, YubiKey)",
+		Short: "Test the sealing keys of this machine: one test seal each (Touch ID, YubiKey)",
 		Long: heredoc.Doc(`
-			Run one key agreement with each registered sealing key that this machine reaches
-			(or the ones named) and compare it with its public key: it shows that the key opens
-			the tokens sealed for it.
+			Seal a test key for each registered sealing key that this machine reaches (or the
+			ones named), open it with the key and compare: it shows that the key opens the
+			tokens sealed for it.
 		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rs, err := seal.Recipients()
@@ -269,7 +227,6 @@ func newKeyCheck() *cobra.Command {
 			for _, a := range args {
 				want[a] = true
 			}
-			local, _ := seal.EnclaveKeys()
 			fido := false
 			if seal.FIDO2Tools() {
 				devs, _ := seal.FIDO2Devices()
@@ -281,10 +238,7 @@ func newKeyCheck() *cobra.Command {
 				if len(want) > 0 && !want[k.Name] {
 					continue
 				}
-				here := k.Kind == seal.KindFIDO2 && fido
-				for _, e := range local {
-					here = here || (k.Kind == seal.KindEnclave && bytes.Equal(e.Public, k.Public))
-				}
+				here := (k.Kind == seal.KindFIDO2 && fido) || seal.HasEnclaveKey(k)
 				if !here {
 					if len(want) > 0 {
 						r.Bad(k.Name, "not reachable on this machine")

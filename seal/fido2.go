@@ -2,7 +2,7 @@ package seal
 
 import (
 	"bytes"
-	"crypto/ecdh"
+	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -106,8 +106,8 @@ func NewFIDO2(name, device string) (Recipient, error) {
 }
 
 // fido2Derive gets the hmac-secret of the credential from the device (PIN, touch) and
-// derives the P-256 key from it.
-func fido2Derive(device string, cred []byte) (*ecdh.PrivateKey, error) {
+// derives the ML-KEM-1024 + P-384 key from it.
+func fido2Derive(device string, cred []byte) (hpke.PrivateKey, error) {
 	input := b64.EncodeToString(random(32)) + "\n" + FIDO2RelyingParty + "\n" + b64.EncodeToString(cred) + "\n" + b64.EncodeToString(fido2Salt[:]) + "\n"
 	lines, err := fido2Run(input, "fido2-assert", "-G", "-h", "-p", "-v", device)
 	if err != nil {
@@ -148,11 +148,7 @@ func (o *fido2Opener) has(r Recipient) bool {
 	return len(o.devices) > 0
 }
 
-func (o *fido2Opener) kek(r Recipient, eph []byte, prompt string) ([]byte, error) {
-	pub, err := ecdh.P256().NewPublicKey(eph)
-	if err != nil {
-		return nil, err
-	}
+func (o *fido2Opener) kek(r Recipient, enc []byte, prompt string) ([]byte, error) {
 	var errs []error
 	for _, dev := range o.devices {
 		fmt.Fprintf(os.Stderr, "nimble: %s with the YubiKey %s: enter its PIN, then touch it\n", prompt, r.Name)
@@ -165,12 +161,7 @@ func (o *fido2Opener) kek(r Recipient, eph []byte, prompt string) ([]byte, error
 			errs = append(errs, fmt.Errorf("the YubiKey at %s is not %s", dev, r.Name))
 			continue
 		}
-		shared, err := key.ECDH(pub)
-		if err != nil {
-			return nil, err
-		}
-		defer clear(shared)
-		return DeriveKEK(shared, eph, r.Public)
+		return kekFor(key, enc)
 	}
 	return nil, errors.Join(errs...)
 }

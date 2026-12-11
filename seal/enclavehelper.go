@@ -3,6 +3,7 @@ package seal
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -16,11 +17,12 @@ import (
 	"time"
 )
 
-// The enclave helper keeps the post-quantum ssh keys (CompositeType) of a Mac. CryptoKit
-// has the Secure Enclave keys for ML-DSA only in Swift, so the helper is a small Swift
-// program, helper/main.swift, which describes its requests. nimble compiles it on the Mac
-// with swiftc from the Xcode Command Line Tools and signs it ad hoc: no developer account.
-// One run answers one request; a signature asks for Touch ID once, for both keys.
+// The enclave helper keeps the post-quantum keys of a Mac: the ssh keys (CompositeType) and
+// the sealing keys of nimble token (ML-KEM-1024 + P-384). CryptoKit has the Secure Enclave
+// keys for ML-DSA and ML-KEM only in Swift, so the helper is a small Swift program,
+// helper/main.swift, which describes its requests. nimble compiles it on the Mac with swiftc
+// from the Xcode Command Line Tools and signs it ad hoc: no developer account. One run
+// answers one request; a signature or a decapsulation asks for Touch ID once, for both keys.
 
 //go:embed helper/main.swift
 var helperSource []byte
@@ -134,6 +136,64 @@ func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
 		return nil, fmt.Errorf("the helper's signature does not verify: %w", err)
 	}
 	return sig, nil
+}
+
+// EnclaveSealKey is the sealing key of a Mac, as the enclave helper makes it: an ML-KEM-1024
+// key in the Secure Enclave and a P-384 key sealed for a P-256 key of the Secure Enclave.
+// KEMKey and SealerKey are the Secure Enclave's encrypted handles of its keys and work only
+// on that Mac; SealedP384 opens only with SealerKey. ID names the key's file on the Mac
+// (see LocalKeysDir) and is the Handle of its recipient.
+type EnclaveSealKey struct {
+	ID         []byte `json:"id"`
+	KEMKey     []byte `json:"kemKey"`
+	KEMPublic  []byte `json:"kemPublic"`
+	SealerKey  []byte `json:"sealerKey"`
+	SealedP384 []byte `json:"sealedP384"`
+	P384Public []byte `json:"p384Public"`
+}
+
+// Public is the key's public part: the public key of its recipient.
+func (k EnclaveSealKey) Public() []byte {
+	return append(append([]byte(nil), k.KEMPublic...), k.P384Public...)
+}
+
+// CreateSealKey makes a new sealing key: an ML-KEM-1024 key and a P-256 sealer key in the
+// Secure Enclave, and a P-384 key sealed for the sealer key. No Touch ID.
+func (h Helper) CreateSealKey() (EnclaveSealKey, error) {
+	var k EnclaveSealKey
+	if err := h.run(map[string]any{"op": "create-seal"}, &k, time.Minute); err != nil {
+		return EnclaveSealKey{}, err
+	}
+	if _, err := sealKEM.NewPublicKey(k.Public()); err != nil {
+		return EnclaveSealKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
+	}
+	return k, nil
+}
+
+// Decapsulate returns the two shared secrets of enc for k: ML-KEM-1024 in the Secure Enclave
+// and the P-384 key agreement. Touch ID asks once, with reason as the text of its dialog.
+func (h Helper) Decapsulate(k EnclaveSealKey, enc []byte, reason string) (pq, t []byte, err error) {
+	if len(enc) != EncSize {
+		return nil, nil, errors.New("wrong length of the encapsulated key")
+	}
+	ct, peer := enc[:len(enc)-p384PointSize], enc[len(enc)-p384PointSize:]
+	if _, err := ecdh.P384().NewPublicKey(peer); err != nil { // checked here, not only by the helper
+		return nil, nil, err
+	}
+	req := map[string]any{
+		"op": "decapsulate", "reason": reason,
+		"kemKey": k.KEMKey, "kemPublic": k.KEMPublic,
+		"sealerKey": k.SealerKey, "sealedP384": k.SealedP384, "p384Public": k.P384Public,
+		"ciphertext": ct, "peer": peer,
+	}
+	var answer struct {
+		KEM  []byte `json:"kemShared"`
+		P384 []byte `json:"p384Shared"`
+	}
+	if err := h.run(req, &answer, 3*time.Minute); err != nil { // Touch ID waits for the user
+		return nil, nil, err
+	}
+	return answer.KEM, answer.P384, nil
 }
 
 // run sends one request and reads its answer.

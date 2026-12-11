@@ -14,6 +14,7 @@ import (
 	"github.com/nimblescape/nimble/cmd/root"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
 
@@ -23,6 +24,7 @@ var version = "dev"
 func main() {
 	nimble.SetupEnv()
 	nimble.Version = version
+	seal.HelperFolder = func() string { return nimble.CacheDir("enclave-helper") }
 
 	ran, err := root.NewRootCmd(version).ExecuteC()
 	hosts.Cleanup()

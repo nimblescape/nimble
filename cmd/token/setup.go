@@ -54,6 +54,10 @@ func Setup() error {
 		nimble.Warn("nimble agent: " + err.Error())
 	}
 	if !thisMacSeals() {
+		if err := seal.EnclaveSupported(); err != nil {
+			nimble.Step("sealed tokens on this Mac: " + err.Error())
+			return nil
+		}
 		if !nimble.Interactive() {
 			nimble.Step("this Mac has no sealing key yet: nimble token setup (on a terminal, Touch ID)")
 			return nil
@@ -61,7 +65,7 @@ func Setup() error {
 		if !nimble.Confirm("Create this Mac's sealing key in its Secure Enclave (Touch ID), for sealed tokens?", true) {
 			return nil
 		}
-		if err := enclaveKey(defaultKeyType); err != nil {
+		if err := enclaveKey(); err != nil {
 			return err
 		}
 	}
@@ -78,12 +82,9 @@ func Setup() error {
 // thisMacSeals reports whether a registered sealing key is in this Mac's Secure Enclave.
 func thisMacSeals() bool {
 	rs, _ := seal.Recipients()
-	keys, _ := seal.EnclaveKeys()
 	for _, r := range rs {
-		for _, k := range keys {
-			if r.Kind == seal.KindEnclave && k.KeyExchange && bytes.Equal(k.Public, r.Public) {
-				return true
-			}
+		if seal.HasEnclaveKey(r) {
+			return true
 		}
 	}
 	return false

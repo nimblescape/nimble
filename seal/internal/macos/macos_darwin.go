@@ -7,9 +7,9 @@
 // calls by its address on the same path.
 //
 // It does one job: it finds the private keys that macOS keeps on tokens (a key in the
-// Secure Enclave made by sc_auth create-ctk-identity, a smart card) and runs an ECDH key
-// agreement with one of them. The key never leaves the token: the token computes the
-// shared secret, after Touch ID when the key asks for it.
+// Secure Enclave made by sc_auth create-ctk-identity, a smart card) and signs with one of
+// them. The key never leaves the token: the token signs, after Touch ID when the key asks
+// for it.
 package macos
 
 import (
@@ -50,22 +50,20 @@ var (
 	fn       struct {
 		// CoreFoundation
 		CFRelease, CFDataCreate, CFDataGetLength, CFDataGetBytePtr, CFStringCreateWithBytes,
-		CFStringGetLength, CFStringGetCString, CFNumberCreate, CFDictionaryCreate,
+		CFStringGetLength, CFStringGetCString, CFDictionaryCreate,
 		CFDictionaryGetValue, CFArrayGetCount, CFArrayGetValueAtIndex, CFGetTypeID,
 		CFArrayGetTypeID, CFDictionaryGetTypeID, CFDataGetTypeID, CFStringGetTypeID,
 		CFErrorCopyDescription, CFErrorGetCode uintptr
 		// Security
 		SecItemCopyMatching, SecKeyCopyPublicKey, SecKeyCopyExternalRepresentation,
-		SecKeyIsAlgorithmSupported, SecKeyCreateWithData, SecKeyCopyKeyExchangeResult,
 		SecKeyCreateSignature uintptr
 	}
 	// Constants: the values of the framework's global variables (CFStringRef and others).
 	k struct {
-		CFBooleanTrue, Class, ClassKey, AttrKeyClass, AttrKeyClassPrivate, AttrKeyClassPublic,
-		AttrKeyType, AttrKeyTypeECSECPrimeRandom, AttrKeySizeInBits, AttrAccessGroup,
+		CFBooleanTrue, Class, ClassKey, AttrKeyClass, AttrKeyClassPrivate, AttrAccessGroup,
 		AttrAccessGroupToken, AttrLabel, AttrApplicationLabel, AttrTokenID, MatchLimit,
 		MatchLimitAll, MatchLimitOne, ReturnRef, ReturnAttributes, ValueRef,
-		UseOperationPrompt, ECDHStandard, ECDSAMessageSHA256 uintptr
+		UseOperationPrompt, ECDSAMessageSHA256 uintptr
 		// addresses of structs, not their values
 		DictKeyCallBacks, DictValueCallBacks uintptr
 	}
@@ -122,7 +120,7 @@ func load() error {
 			"CFRelease": &fn.CFRelease, "CFDataCreate": &fn.CFDataCreate, "CFDataGetLength": &fn.CFDataGetLength,
 			"CFDataGetBytePtr": &fn.CFDataGetBytePtr, "CFStringCreateWithBytes": &fn.CFStringCreateWithBytes,
 			"CFStringGetLength": &fn.CFStringGetLength, "CFStringGetCString": &fn.CFStringGetCString,
-			"CFNumberCreate": &fn.CFNumberCreate, "CFDictionaryCreate": &fn.CFDictionaryCreate,
+			"CFDictionaryCreate":   &fn.CFDictionaryCreate,
 			"CFDictionaryGetValue": &fn.CFDictionaryGetValue, "CFArrayGetCount": &fn.CFArrayGetCount,
 			"CFArrayGetValueAtIndex": &fn.CFArrayGetValueAtIndex, "CFGetTypeID": &fn.CFGetTypeID,
 			"CFArrayGetTypeID": &fn.CFArrayGetTypeID, "CFDictionaryGetTypeID": &fn.CFDictionaryGetTypeID,
@@ -132,22 +130,16 @@ func load() error {
 		funcs(sec, map[string]*uintptr{
 			"SecItemCopyMatching": &fn.SecItemCopyMatching, "SecKeyCopyPublicKey": &fn.SecKeyCopyPublicKey,
 			"SecKeyCopyExternalRepresentation": &fn.SecKeyCopyExternalRepresentation,
-			"SecKeyIsAlgorithmSupported":       &fn.SecKeyIsAlgorithmSupported,
-			"SecKeyCreateWithData":             &fn.SecKeyCreateWithData,
-			"SecKeyCopyKeyExchangeResult":      &fn.SecKeyCopyKeyExchangeResult,
 			"SecKeyCreateSignature":            &fn.SecKeyCreateSignature,
 		})
 		value(cf, "kCFBooleanTrue", &k.CFBooleanTrue, false)
 		for name, p := range map[string]*uintptr{
 			"kSecClass": &k.Class, "kSecClassKey": &k.ClassKey, "kSecAttrKeyClass": &k.AttrKeyClass,
-			"kSecAttrKeyClassPrivate": &k.AttrKeyClassPrivate, "kSecAttrKeyClassPublic": &k.AttrKeyClassPublic,
-			"kSecAttrKeyType": &k.AttrKeyType, "kSecAttrKeyTypeECSECPrimeRandom": &k.AttrKeyTypeECSECPrimeRandom,
-			"kSecAttrKeySizeInBits": &k.AttrKeySizeInBits, "kSecAttrAccessGroup": &k.AttrAccessGroup,
+			"kSecAttrKeyClassPrivate": &k.AttrKeyClassPrivate, "kSecAttrAccessGroup": &k.AttrAccessGroup,
 			"kSecAttrAccessGroupToken": &k.AttrAccessGroupToken, "kSecAttrLabel": &k.AttrLabel,
 			"kSecAttrApplicationLabel": &k.AttrApplicationLabel, "kSecAttrTokenID": &k.AttrTokenID,
 			"kSecMatchLimit": &k.MatchLimit, "kSecMatchLimitAll": &k.MatchLimitAll, "kSecMatchLimitOne": &k.MatchLimitOne,
 			"kSecReturnRef": &k.ReturnRef, "kSecReturnAttributes": &k.ReturnAttributes, "kSecValueRef": &k.ValueRef,
-			"kSecKeyAlgorithmECDHKeyExchangeStandard":         &k.ECDHStandard,
 			"kSecKeyAlgorithmECDSASignatureMessageX962SHA256": &k.ECDSAMessageSHA256,
 		} {
 			value(sec, name, p, false)
@@ -171,9 +163,7 @@ func load() error {
 
 const (
 	utf8Encoding    = 0x08000100 // kCFStringEncodingUTF8
-	sint32Type      = 3          // kCFNumberSInt32Type
 	errItemNotFound = -25300     // errSecItemNotFound
-	opKeyExchange   = 4          // kSecKeyOperationTypeKeyExchange
 )
 
 func release(obj uintptr) {
@@ -198,14 +188,6 @@ func cfData(b []byte) uintptr {
 	}
 	r := call(fn.CFDataCreate, 0, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 	runtime.KeepAlive(b)
-	return r
-}
-
-func cfNumber(v int32) uintptr {
-	p := new(int32)
-	*p = v
-	r := call(fn.CFNumberCreate, 0, sint32Type, uintptr(unsafe.Pointer(p)))
-	runtime.KeepAlive(p)
 	return r
 }
 
@@ -271,11 +253,10 @@ func cfError(what string, e uintptr) error {
 
 // Key is a private key on a token.
 type Key struct {
-	Label       string // kSecAttrLabel
-	Hash        []byte // kSecAttrApplicationLabel: SHA-1 of the public key, as sc_auth lists it
-	Token       string // kSecAttrTokenID, e.g. com.apple.setoken for the Secure Enclave
-	Public      []byte // the public key; for P-256 the uncompressed point (65 bytes)
-	KeyExchange bool   // the token runs an ECDH key agreement with it
+	Label  string // kSecAttrLabel
+	Hash   []byte // kSecAttrApplicationLabel: SHA-1 of the public key, as sc_auth lists it
+	Token  string // kSecAttrTokenID, e.g. com.apple.setoken for the Secure Enclave
+	Public []byte // the public key; for P-256 the uncompressed point (65 bytes)
 }
 
 // TokenKeys lists the private keys that macOS keeps on tokens: Secure Enclave identities
@@ -324,7 +305,6 @@ func TokenKeys() ([]Key, error) {
 		}
 		if ref := get(k.ValueRef); ref != 0 { // owned by the dictionary
 			key.Public = publicKey(ref)
-			key.KeyExchange = call(fn.SecKeyIsAlgorithmSupported, ref, opKeyExchange, k.ECDHStandard)&0xff != 0
 		}
 		keys = append(keys, key)
 	}
@@ -346,49 +326,6 @@ func publicKey(priv uintptr) []byte {
 	}
 	defer release(data)
 	return goBytes(data)
-}
-
-// ECDH runs the key agreement of the token key whose public key hash is hash with the P-256
-// public key peer (an uncompressed point, 65 bytes) and returns the shared secret: the x
-// coordinate of the shared point, 32 bytes, as crypto/ecdh returns it. The token may ask
-// for Touch ID or a PIN first; prompt is the text macOS shows with it, where it shows one.
-func ECDH(hash, peer []byte, prompt string) ([]byte, error) {
-	priv, done, err := privateKey(hash, prompt)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-
-	peerData := cfData(peer)
-	defer release(peerData)
-	size := cfNumber(256)
-	defer release(size)
-	attrs := cfDict(
-		k.AttrKeyType, k.AttrKeyTypeECSECPrimeRandom,
-		k.AttrKeyClass, k.AttrKeyClassPublic,
-		k.AttrKeySizeInBits, size,
-	)
-	defer release(attrs)
-	var cfErr uintptr
-	pub := call(fn.SecKeyCreateWithData, peerData, attrs, uintptr(unsafe.Pointer(&cfErr)))
-	if pub == 0 {
-		return nil, cfError("reading the peer public key (SecKeyCreateWithData)", cfErr)
-	}
-	defer release(pub)
-
-	params := cfDict()
-	defer release(params)
-	cfErr = 0
-	secret := call(fn.SecKeyCopyKeyExchangeResult, priv, k.ECDHStandard, pub, params, uintptr(unsafe.Pointer(&cfErr)))
-	if secret == 0 {
-		return nil, cfError("key agreement on the token (SecKeyCopyKeyExchangeResult)", cfErr)
-	}
-	defer release(secret)
-	out := goBytes(secret)
-	if len(out) != 32 {
-		return nil, fmt.Errorf("key agreement on the token returned %d bytes, not 32", len(out))
-	}
-	return out, nil
 }
 
 // Supported reports whether this build can reach the tokens of macOS.

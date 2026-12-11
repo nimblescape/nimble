@@ -20,8 +20,8 @@ import (
 //	      the keys the agent opens tokens with; kind fido2 with an empty public key
 //	      means that a YubiKey is plugged in
 //	seal-kek@nimblescape.com   string kind, string public key, string handle,
-//	                           string ephemeral key, string token name
-//	    → SSH_AGENT_SUCCESS, string key-wrapping key (DeriveKEK)
+//	                           string enc, string token name
+//	    → SSH_AGENT_SUCCESS, string key-wrapping key (see crypto.go)
 //	    → SSH_AGENT_EXTENSION_FAILURE, string message
 //
 // An agent that doesn't know them, such as OpenSSH's ssh-agent, answers SSH_AGENT_FAILURE.
@@ -105,7 +105,7 @@ type agentKey struct {
 	public []byte
 }
 
-// agentOpener asks the agent at socket to run the key agreement.
+// agentOpener asks the agent at socket to open the stanza.
 type agentOpener struct {
 	socket string
 	listed bool
@@ -156,12 +156,12 @@ func (o *agentOpener) has(r Recipient) bool {
 	return false
 }
 
-func (o *agentOpener) kek(r Recipient, eph []byte, prompt string) ([]byte, error) {
+func (o *agentOpener) kek(r Recipient, enc []byte, prompt string) ([]byte, error) {
 	var b bytes.Buffer
 	putString(&b, []byte(r.Kind))
 	putString(&b, r.Public)
 	putString(&b, r.Handle)
-	putString(&b, eph)
+	putString(&b, enc)
 	putString(&b, []byte(prompt))
 	answer, err := o.request(AgentKEKExtension, b.Bytes(), 3*time.Minute) // Touch ID or PIN on the other side
 	if err != nil {
@@ -201,10 +201,9 @@ type AgentOptions struct {
 	// Peer, if set, names who is on the other end of a client connection (the program, or
 	// the host of a forwarded agent); the name goes into the log and to KEK and Observe.
 	Peer func(net.Conn) string
-	// KEK, if set, runs the key agreement of a request that no grant answers (nimble runs
-	// it in a process of its own: macOS remembers a Touch ID per process). nil: in this
-	// process.
-	KEK func(r Recipient, eph []byte, prompt, who string) ([]byte, error)
+	// KEK, if set, opens the stanza of a request that no grant answers (nimble does it in
+	// a process of its own: macOS remembers a Touch ID per process). nil: in this process.
+	KEK func(r Recipient, enc []byte, prompt, who string) ([]byte, error)
 	// Answer, if set, sees each request that would go to the upstream agent, with who sent
 	// it, and may answer it itself (nimble signs for the daily keys in the Secure Enclave);
 	// nil passes it on.
@@ -278,13 +277,16 @@ func withIdentities(answer []byte, extra []AgentIdentity) []byte {
 	return b.Bytes()
 }
 
-// LocalKEK runs the key agreement for a stanza with a key of this machine (Touch ID or a
-// YubiKey): what an agent's KEK runs in a process of its own.
-func LocalKEK(r Recipient, eph []byte, prompt string) ([]byte, error) {
+// LocalKEK opens a stanza with a key of this machine (Touch ID or a YubiKey) and returns its
+// key-wrapping key: what an agent's KEK runs in a process of its own.
+func LocalKEK(r Recipient, enc []byte, prompt string) ([]byte, error) {
 	if err := checkRecipient(r); err != nil {
 		return nil, err
 	}
-	return localKEK(r, eph, prompt)
+	if len(enc) != EncSize {
+		return nil, errors.New("wrong length of the encapsulated key")
+	}
+	return localKEK(r, enc, prompt)
 }
 
 // ServeAgent answers the requests of one client connection of an ssh agent socket until the
@@ -403,8 +405,8 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, 
 		putString(&b, []byte(msg))
 		return b.Bytes()
 	}
-	kind, public, handle, eph, prompt := string(rd.string()), rd.string(), rd.string(), rd.string(), string(rd.string())
-	if rd.err != nil {
+	kind, public, handle, enc, prompt := string(rd.string()), rd.string(), rd.string(), rd.string(), string(rd.string())
+	if rd.err != nil || len(enc) != EncSize {
 		return fail("malformed request")
 	}
 	if len(prompt) > 200 {
@@ -417,7 +419,7 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, 
 	if kind == KindFIDO2 && !opt.FIDO2 {
 		return fail("this agent doesn't use YubiKeys")
 	}
-	key := grantKey(kind, public, handle, eph)
+	key := grantKey(kind, public, handle, enc)
 	kek := opt.Grants.get(key)
 	if kek != nil {
 		logf("answered within the grant: %s for %s", prompt, who)
@@ -425,12 +427,12 @@ func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, 
 		logf("request: %s for %s (Touch ID or YubiKey)", prompt, who)
 		run := opt.KEK
 		if run == nil {
-			run = func(r Recipient, eph []byte, prompt, who string) ([]byte, error) {
-				return localKEK(r, eph, prompt+"\nfor "+who)
+			run = func(r Recipient, enc []byte, prompt, who string) ([]byte, error) {
+				return localKEK(r, enc, prompt+"\nfor "+who)
 			}
 		}
 		var err error
-		if kek, err = run(r, append([]byte(nil), eph...), prompt, who); err != nil {
+		if kek, err = run(r, append([]byte(nil), enc...), prompt, who); err != nil {
 			logf("refused: %v", err)
 			return fail(err.Error())
 		}

@@ -2,8 +2,7 @@ package token
 
 import (
 	"bytes"
-	"crypto/ecdh"
-	"crypto/rand"
+	"crypto/hpke"
 	"encoding/binary"
 	"strings"
 	"testing"
@@ -98,13 +97,16 @@ func TestSignRequest(t *testing.T) {
 }
 
 func TestKEKRequest(t *testing.T) {
-	k, _ := ecdh.P256().GenerateKey(rand.Reader)
+	k, err := hpke.MLKEM1024P384().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := seal.Recipient{Kind: seal.KindEnclave, Public: k.PublicKey().Bytes(), Handle: []byte{1, 2, 3}}
-	eph := []byte("ephemeral")
-	got, gotEph, prompt, err := parseKEKRequest(kekRequest(r, eph, "open token gh for git"))
+	enc := []byte("encapsulated key")
+	got, gotEnc, prompt, err := parseKEKRequest(kekRequest(r, enc, "open token gh for git"))
 	if err != nil || got.Kind != r.Kind || !bytes.Equal(got.Public, r.Public) || !bytes.Equal(got.Handle, r.Handle) ||
-		!bytes.Equal(gotEph, eph) || prompt != "open token gh for git" {
-		t.Fatalf("round trip: %+v %q %q %v", got, gotEph, prompt, err)
+		!bytes.Equal(gotEnc, enc) || prompt != "open token gh for git" {
+		t.Fatalf("round trip: %+v %q %q %v", got, gotEnc, prompt, err)
 	}
 	if _, _, _, err := parseKEKRequest("a\nb\n"); err == nil {
 		t.Error("a malformed request is taken")

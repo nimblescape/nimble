@@ -8,18 +8,19 @@
 // Find), one stanza per recipient key, and the encrypted secret. Every recipient opens the
 // token on its own:
 //
-//   - enclave: a P-256 key in the Secure Enclave of a Mac (sc_auth create-ctk-identity),
-//     which runs the ECDH key agreement after Touch ID.
-//   - fido2: a P-256 key derived from the FIDO2 hmac-secret of a credential on a YubiKey,
-//     after its PIN and a touch (the tools of libfido2 talk to the YubiKey).
+//   - enclave: an ML-KEM-1024 key in the Secure Enclave of a Mac and a P-384 key that the
+//     Secure Enclave seals, used by the enclave helper after one Touch ID (macOS 26 or
+//     later, see enclavehelper.go).
+//   - fido2: an ML-KEM-1024 + P-384 key derived from the FIDO2 hmac-secret of a credential
+//     on a YubiKey, after its PIN and a touch (the tools of libfido2 talk to the YubiKey).
 //
 // Sealing needs only the public keys, so nimble seals a token for every registered key at
 // once. Opening tries the keys of this machine first, then an agent: nimble agent on a
 // workstation answers requests that reach it through a forwarded ssh agent socket
 // (SSH_AUTH_SOCK), after Touch ID on the workstation.
 //
-// Version 1 of the format is one fixed set of algorithms: ECDH on P-256, HKDF with SHA-256,
-// AES-256-GCM. Other algorithms make a new version.
+// Version 1 of the format is one fixed set of algorithms: HPKE with ML-KEM-1024 + P-384 and
+// HKDF-SHA512, then AES-256-GCM (see crypto.go). Other algorithms make a new version.
 package seal
 
 import (
@@ -47,25 +48,26 @@ type Labels map[string]string
 
 // Kinds of recipient keys.
 const (
-	KindEnclave = "enclave" // a key in the Secure Enclave of a Mac
+	KindEnclave = "enclave" // ML-KEM-1024 in the Secure Enclave of a Mac, P-384 sealed by it
 	KindFIDO2   = "fido2"   // a key derived from the hmac-secret of a FIDO2 credential (YubiKey)
 )
 
 // Recipient is a key that a token is sealed for.
 type Recipient struct {
-	Name   string // e.g. enclave/hs-mbp or yubikey/safe-home
-	Kind   string // KindEnclave or KindFIDO2
-	Public []byte // the P-256 public key: an uncompressed point, 65 bytes
-	// Handle finds the private key. enclave: the public key hash the keychain keeps
-	// (kSecAttrApplicationLabel). fido2: the credential ID on the YubiKey.
+	Name string // e.g. enclave/hs-mbp or yubikey/safe-home
+	Kind string // KindEnclave or KindFIDO2
+	// Public is the ML-KEM-1024 + P-384 public key (PublicSize bytes, see crypto.go).
+	Public []byte
+	// Handle finds the private key. enclave: the ID of the key's file on its Mac (see
+	// EnclaveSealKey). fido2: the credential ID on the YubiKey.
 	Handle []byte
 }
 
 // stanza is a recipient with its copy of the data key.
 type stanza struct {
 	Recipient
-	Ephemeral []byte // the ephemeral P-256 public key of this stanza (65 bytes)
-	Wrapped   []byte // the data key, encrypted with the key agreed with Recipient
+	Ephemeral []byte // enc of this stanza (EncSize bytes, see crypto.go)
+	Wrapped   []byte // the data key, encrypted with the key-wrapping key of the stanza
 }
 
 // Token is a token file: sealed, or in clear text.
@@ -172,8 +174,8 @@ func checkRecipient(r Recipient) error {
 	default:
 		return fmt.Errorf("recipient %s: unknown kind %q", r.Name, r.Kind)
 	}
-	if len(r.Public) != 65 || r.Public[0] != 4 {
-		return fmt.Errorf("recipient %s: the public key is not an uncompressed P-256 point", r.Name)
+	if _, err := sealKEM.NewPublicKey(r.Public); err != nil {
+		return fmt.Errorf("recipient %s: the public key is not an ML-KEM-1024 + P-384 key: %w", r.Name, err)
 	}
 	if len(r.Handle) == 0 || len(r.Handle) > 1024 {
 		return fmt.Errorf("recipient %s: no key handle", r.Name)

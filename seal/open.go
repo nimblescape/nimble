@@ -2,23 +2,21 @@ package seal
 
 import (
 	"bytes"
-	"crypto/ecdh"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
 
-// An opener reaches private keys and runs the key agreement of a stanza with them.
+// An opener reaches private keys and opens the key encapsulation of a stanza with them.
 type opener interface {
 	// name says where the key is, for messages.
 	name() string
 	// has reports, without Touch ID or a PIN, whether this opener can try recipient r.
 	has(r Recipient) bool
-	// kek runs the key agreement of the stanza with ephemeral key eph and returns its
-	// key-wrapping key (DeriveKEK). prompt says what for, where the key shows a prompt.
-	kek(r Recipient, eph []byte, prompt string) ([]byte, error)
+	// kek opens the stanza with enc for recipient r and returns its key-wrapping key (see
+	// crypto.go). prompt says what for, where the key shows a prompt.
+	kek(r Recipient, enc []byte, prompt string) ([]byte, error)
 	// offers lists the keys an agent offers with this opener (see AgentKeysExtension).
 	offers() []agentKey
 }
@@ -111,46 +109,34 @@ func (t *Token) open(openers []opener) ([]byte, error) {
 	return nil, err
 }
 
-// localKEK runs the key agreement for a stanza with a key of this machine. nimble agent
-// uses it to answer requests.
-func localKEK(r Recipient, eph []byte, prompt string) ([]byte, error) {
+// localKEK opens a stanza with a key of this machine. nimble agent uses it to answer
+// requests.
+func localKEK(r Recipient, enc []byte, prompt string) ([]byte, error) {
 	for _, o := range localOpeners() {
 		if o.has(r) {
-			return o.kek(r, eph, prompt)
+			return o.kek(r, enc, prompt)
 		}
 	}
 	return nil, ErrNoKey
 }
 
-// Probe runs one key agreement with the key of r on this machine and checks the result
-// against the public key of r: it shows that this machine opens tokens sealed for r. The
-// key asks for Touch ID or a PIN.
+// Probe seals a test key-wrapping key for r, opens it with the key of r on this machine and
+// compares: it shows that this machine opens tokens sealed for r. The key asks for Touch ID
+// or a PIN.
 func Probe(r Recipient) error {
 	if err := checkRecipient(r); err != nil {
 		return err
 	}
-	pub, err := ecdh.P256().NewPublicKey(r.Public)
+	enc, want, err := newKEK(r.Public)
 	if err != nil {
 		return err
 	}
-	eph, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	shared, err := eph.ECDH(pub)
-	if err != nil {
-		return err
-	}
-	want, err := DeriveKEK(shared, eph.PublicKey().Bytes(), r.Public)
-	if err != nil {
-		return err
-	}
-	got, err := localKEK(r, eph.PublicKey().Bytes(), localReason("test the sealing key "+r.Name))
+	got, err := localKEK(r, enc, localReason("test the sealing key "+r.Name))
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(got, want) {
-		return errors.New("the key agreement on this machine gives another result than the public key: wrong key")
+		return errors.New("the key on this machine opens the test with another result than its public key: wrong key")
 	}
 	return nil
 }

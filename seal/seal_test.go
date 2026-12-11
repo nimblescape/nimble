@@ -3,6 +3,8 @@ package seal
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/hpke"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha1"
 	"errors"
@@ -13,9 +15,43 @@ import (
 	"testing"
 )
 
+// softKey is a key in memory. It opens a stanza the way the enclave opener does: the two
+// shared secrets first (the helper's part), then knownKey and Go's HPKE.
+type softKey struct {
+	dk *mlkem.DecapsulationKey1024
+	t  *ecdh.PrivateKey
+}
+
+func (k softKey) public() []byte {
+	return append(k.dk.EncapsulationKey().Bytes(), k.t.PublicKey().Bytes()...)
+}
+
+func (k softKey) kek(enc []byte) ([]byte, error) {
+	if len(enc) != EncSize {
+		return nil, errors.New("wrong length of enc")
+	}
+	pq, err := k.dk.Decapsulate(enc[:mlkem.CiphertextSize1024])
+	if err != nil {
+		return nil, err
+	}
+	peer, err := ecdh.P384().NewPublicKey(enc[mlkem.CiphertextSize1024:])
+	if err != nil {
+		return nil, err
+	}
+	t, err := k.t.ECDH(peer)
+	if err != nil {
+		return nil, err
+	}
+	priv, err := knownKey(k.public(), enc, pq, t)
+	if err != nil {
+		return nil, err
+	}
+	return kekFor(priv, enc)
+}
+
 // softOpener holds private keys in memory: it stands in for the Secure Enclave.
 type softOpener struct {
-	keys  map[string]*ecdh.PrivateKey // by recipient name
+	keys  map[string]softKey // by recipient name
 	calls int
 }
 
@@ -23,26 +59,18 @@ func (o *softOpener) name() string { return "memory" }
 
 func (o *softOpener) has(r Recipient) bool {
 	for _, k := range o.keys { // by public key, as the Secure Enclave: an agent request has no name
-		if bytes.Equal(k.PublicKey().Bytes(), r.Public) {
+		if bytes.Equal(k.public(), r.Public) {
 			return true
 		}
 	}
 	return false
 }
 
-func (o *softOpener) kek(r Recipient, eph []byte, prompt string) ([]byte, error) {
+func (o *softOpener) kek(r Recipient, enc []byte, prompt string) ([]byte, error) {
 	o.calls++
 	for _, k := range o.keys {
-		if bytes.Equal(k.PublicKey().Bytes(), r.Public) {
-			pub, err := ecdh.P256().NewPublicKey(eph)
-			if err != nil {
-				return nil, err
-			}
-			shared, err := k.ECDH(pub)
-			if err != nil {
-				return nil, err
-			}
-			return DeriveKEK(shared, eph, r.Public)
+		if bytes.Equal(k.public(), r.Public) {
+			return k.kek(enc)
 		}
 	}
 	return nil, ErrNoKey
@@ -51,19 +79,61 @@ func (o *softOpener) kek(r Recipient, eph []byte, prompt string) ([]byte, error)
 func (o *softOpener) offers() []agentKey {
 	var out []agentKey
 	for _, k := range o.keys {
-		out = append(out, agentKey{kind: KindEnclave, public: k.PublicKey().Bytes()})
+		out = append(out, agentKey{kind: KindEnclave, public: k.public()})
 	}
 	return out
 }
 
-func newKey(t *testing.T, name string) (*ecdh.PrivateKey, Recipient) {
+func newKey(t *testing.T, name string) (softKey, Recipient) {
 	t.Helper()
-	k, err := ecdh.P256().GenerateKey(rand.Reader)
+	dk, err := mlkem.GenerateKey1024()
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := sha1.Sum(k.PublicKey().Bytes())
-	return k, Recipient{Name: name, Kind: KindEnclave, Public: k.PublicKey().Bytes(), Handle: h[:]}
+	p, err := ecdh.P384().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := softKey{dk: dk, t: p}
+	h := sha1.Sum(k.public())
+	return k, Recipient{Name: name, Kind: KindEnclave, Public: k.public(), Handle: h[:]}
+}
+
+// The opener of the Secure Enclave gets the two shared secrets from the helper: knownKey
+// with them gives the same key-wrapping key as the whole private key in Go.
+func TestKnownKey(t *testing.T) {
+	k, r := newKey(t, "enclave/mac-a")
+	enc, want, err := newKEK(r.Public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := hpke.NewHybridPrivateKey(k.dk, k.t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := kekFor(whole, enc); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the whole key: %v", err)
+	}
+	if got, err := k.kek(enc); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("knownKey: %v", err)
+	}
+	other, _, err := newKEK(r.Public) // the shared secrets of enc answer no other enc
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq, _ := k.dk.Decapsulate(enc[:mlkem.CiphertextSize1024])
+	peer, _ := ecdh.P384().NewPublicKey(enc[mlkem.CiphertextSize1024:])
+	ss, _ := k.t.ECDH(peer)
+	priv, err := knownKey(r.Public, enc, pq, ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kekFor(priv, other); err == nil {
+		t.Fatal("the shared secrets of one stanza opened another")
+	}
+	if _, err := knownKey(r.Public, enc, pq[:31], ss); err == nil {
+		t.Fatal("a short shared secret was taken")
+	}
 }
 
 func TestSealOpen(t *testing.T) {
@@ -80,7 +150,7 @@ func TestSealOpen(t *testing.T) {
 	if !bytes.Equal(parsed.Marshal(), tok.Marshal()) {
 		t.Fatalf("marshal after parse differs:\n%s\n%s", parsed.Marshal(), tok.Marshal())
 	}
-	o := &softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}
+	o := &softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}
 	got, err := parsed.open([]opener{o})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +170,7 @@ func TestOpenWithoutKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = tok.open([]opener{&softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": other}}})
+	_, err = tok.open([]opener{&softOpener{keys: map[string]softKey{"enclave/mac-a": other}}})
 	if !errors.Is(err, ErrNoKey) {
 		t.Fatalf("err = %v, want ErrNoKey", err)
 	}
@@ -117,7 +187,7 @@ func TestChangedLabelBreaksToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bad.open([]opener{&softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}}); err == nil {
+	if _, err := bad.open([]opener{&softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}}); err == nil {
 		t.Fatal("a token with a changed label opened")
 	}
 }
@@ -136,10 +206,10 @@ func TestReseal(t *testing.T) {
 	if tok.Created != created {
 		t.Fatal("reseal changed the creation time")
 	}
-	if _, err := tok.open([]opener{&softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}}); err == nil {
+	if _, err := tok.open([]opener{&softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}}); err == nil {
 		t.Fatal("the old key still opens the resealed token")
 	}
-	if got, err := tok.open([]opener{&softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-b": kb}}}); err != nil || string(got) != "s3cret" {
+	if got, err := tok.open([]opener{&softOpener{keys: map[string]softKey{"enclave/mac-b": kb}}}); err != nil || string(got) != "s3cret" {
 		t.Fatalf("new key: %q, %v", got, err)
 	}
 }
@@ -234,12 +304,51 @@ func TestFIDO2KeyIsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	k2, _ := fido2Key(secret)
-	if !bytes.Equal(k1.Bytes(), k2.Bytes()) {
+	if !bytes.Equal(k1.PublicKey().Bytes(), k2.PublicKey().Bytes()) {
 		t.Fatal("the same hmac-secret gave two keys")
 	}
+	if len(k1.PublicKey().Bytes()) != PublicSize {
+		t.Fatalf("a FIDO2 public key of %d bytes", len(k1.PublicKey().Bytes()))
+	}
 	k3, _ := fido2Key(bytes.Repeat([]byte{8}, 32))
-	if bytes.Equal(k1.Bytes(), k3.Bytes()) {
+	if bytes.Equal(k1.PublicKey().Bytes(), k3.PublicKey().Bytes()) {
 		t.Fatal("two hmac-secrets gave the same key")
+	}
+}
+
+// A token sealed for a YubiKey's key opens with the key that its hmac-secret gives back.
+func TestFIDO2Seal(t *testing.T) {
+	secret := bytes.Repeat([]byte{9}, 32)
+	k, err := fido2Key(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Recipient{Name: "yubikey/safe", Kind: KindFIDO2, Public: k.PublicKey().Bytes(), Handle: []byte("credential")}
+	tok, err := Seal("cherry", nil, []byte("s3cret"), []Recipient{r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Parse(tok.Marshal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := again.stanzas[0]
+	if len(s.Ephemeral) != EncSize || len(s.Public) != PublicSize {
+		t.Fatalf("stanza of %d and %d bytes", len(s.Ephemeral), len(s.Public))
+	}
+	same, _ := fido2Key(secret)
+	kek, err := kekFor(same, s.Ephemeral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := again.decrypt(s, kek); err != nil || string(got) != "s3cret" {
+		t.Fatalf("opened %q, %v", got, err)
+	}
+	other, _ := fido2Key(bytes.Repeat([]byte{10}, 32))
+	if kek, err := kekFor(other, s.Ephemeral); err == nil {
+		if _, err := again.decrypt(s, kek); err == nil {
+			t.Fatal("another YubiKey opened the token")
+		}
 	}
 }
 
@@ -310,7 +419,7 @@ func TestAgent(t *testing.T) {
 	defer os.RemoveAll(dir)
 	ka, a := newKey(t, "enclave/mac-a")
 	_, b := newKey(t, "enclave/mac-b")
-	soft := &softOpener{keys: map[string]*ecdh.PrivateKey{"enclave/mac-a": ka}}
+	soft := &softOpener{keys: map[string]softKey{"enclave/mac-a": ka}}
 	saved := localOpeners
 	localOpeners = func() []opener { return []opener{soft} }
 	defer func() { localOpeners = saved }()
@@ -396,7 +505,7 @@ func TestClearToken(t *testing.T) {
 	if err != nil || !sealed.Sealed() {
 		t.Fatalf("load sealed: %v", err)
 	}
-	if s, err := sealed.open([]opener{&softOpener{keys: map[string]*ecdh.PrivateKey{"x": ka}}}); err != nil || string(s) != "abc.def-123" {
+	if s, err := sealed.open([]opener{&softOpener{keys: map[string]softKey{"x": ka}}}); err != nil || string(s) != "abc.def-123" {
 		t.Fatalf("open sealed: %q, %v", s, err)
 	}
 

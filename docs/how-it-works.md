@@ -505,11 +505,11 @@ A token is a secret such as the API key of a provider. nimble keeps it in one of
 
 ### Sealing keys
 
-A sealing key runs an ECDH key agreement, so it is a key of its own: the daily ssh keys only sign. `keys/seal/` in the config repo lists the public keys, one YAML file each.
+A sealing key is a post-quantum hybrid key: ML-KEM-1024 together with P-384. It opens what is sealed for it, so it is a key of its own: the daily ssh keys only sign. `keys/seal/` in the config repo lists the public keys, one YAML file each.
 
-- **`nimble token key enclave`** (macOS) creates the key `nimble-seal` in the Secure Enclave (`sc_auth create-ctk-identity -k p-256-ne -t bio`: Touch ID for every use) unless this Mac has one, checks with one Touch ID that it runs the key agreement, writes `keys/seal/enclave/<machine>.yaml` (the public key and the public key hash by which macOS finds it) and commits.
-- **`nimble token key yubikey <name>`** creates a FIDO2 credential with the hmac-secret extension on the plugged-in YubiKey (`fido2-cred -M -h -v`, relying party `nimble:seal`; the credential is not resident). nimble asks the YubiKey for the hmac-secret of a fixed salt (`fido2-assert -G -h -p -v`: PIN and touch) and derives a P-256 key from it with HKDF-SHA256. It writes the public key and the credential ID to `keys/seal/yubikey/<name>.yaml`. The tools come from libfido2 (`fido2-tools` on Debian), which `nimble apply` installs.
-- **`nimble token key list`** shows the registered keys and the token keys of this Mac, with whether each one runs a key agreement. **`check`** runs one key agreement with each sealing key this machine reaches and compares it with the public key. **`remove`** retires one.
+- **`nimble token key enclave`** (macOS 26 or later) creates the sealing key of this Mac unless it has one. The enclave helper (see [The post-quantum ssh key](#the-post-quantum-ssh-key)) makes an ML-KEM-1024 key in the Secure Enclave and a P-384 key that it seals for a P-256 key of the Secure Enclave, all with Touch ID for every use. The handles of these keys work only on this Mac and stay in `~/.config/nimble/keys/<id>.enclave` (mode 600). One Touch ID tests that the key opens a test seal. Then nimble writes `keys/seal/enclave/<machine>.yaml` (the public key and the ID) and commits. The helper needs the Xcode Command Line Tools.
+- **`nimble token key yubikey <name>`** creates a FIDO2 credential with the hmac-secret extension on the plugged-in YubiKey (`fido2-cred -M -h -v`, relying party `nimble:seal`; the credential is not resident). nimble asks the YubiKey for the hmac-secret of a fixed salt (`fido2-assert -G -h -p -v`: PIN and touch) and derives the ML-KEM-1024 + P-384 key from it (HKDF-SHA512, then `DeriveKeyPair` of HPKE). It writes the public key and the credential ID to `keys/seal/yubikey/<name>.yaml`. The tools come from libfido2 (`fido2-tools` on Debian), which `nimble apply` installs.
+- **`nimble token key list`** shows the registered keys, marks the one of this Mac, and lists the key files of this Mac. **`check`** seals a test key for each sealing key this machine reaches, opens it with the key and compares. **`remove`** retires one.
 
 ### The sealed file
 
@@ -522,14 +522,16 @@ labels:
   domain: nimblescape.io
   provider: cherry
 recipients:
-  enclave/hs-mbp: enclave <public key> <handle> <ephemeral key> <wrapped data key>
+  enclave/hs-mbp: enclave <public key> <handle> <enc> <wrapped data key>
 data: <nonce and ciphertext>
 ```
 
 Version 1 is one fixed set of algorithms; other algorithms make a new version:
 
 1. A new random data key encrypts the secret: AES-256-GCM with a random nonce. The name and the labels are its additional data, so a changed name or label makes the token unreadable.
-2. For each recipient, a new ephemeral P-256 key agrees a shared secret with the recipient's public key (ECDH). HKDF-SHA256 turns it into a key-wrapping key (salt: the ephemeral and the recipient public key). That key encrypts the data key with AES-256-GCM.
+2. For each recipient, HPKE (RFC 9180) in base mode encapsulates to the recipient's public key with the KEM ML-KEM-1024 + P-384 (MLKEM1024-P384 of draft-ietf-hpke-pq) and the KDF HKDF-SHA512, info `nimble seal 1`. Its exporter gives the key-wrapping key (context `key-wrapping key`, 32 bytes), which encrypts the data key with AES-256-GCM. `enc` (the ML-KEM-1024 ciphertext and an ephemeral P-384 point) goes into the stanza. All of it is the Go standard library: `crypto/hpke`.
+
+A token stays safe as long as one of ML-KEM-1024 and P-384 holds.
 
 Sealing needs only the public keys, so a token is sealed for every registered key at once, without Touch ID. nimble reads and writes the file with its own strict reader: top-level `key: value` lines and the two maps, no quotes, no flow style, no anchors. Binary values are base64. Any file that doesn't start with `nimbleToken:` (after comments) is a token in clear text.
 
@@ -538,12 +540,12 @@ Sealing needs only the public keys, so a token is sealed for every registered ke
 A sealed token opens with the first of these that reaches one of its recipients:
 
 1. the agent at `SSH_AUTH_SOCK`: a `nimble agent` — on the Mac the one launchd runs, on a host the one forwarded over ssh (see below). It comes first because it keeps the grants: within one, the token opens without Touch ID;
-2. the Secure Enclave of this Mac: a token key with the recipient's public key hash runs the key agreement (Touch ID);
+2. the Secure Enclave of this Mac: the key file with the recipient's ID. The enclave helper decapsulates in the Secure Enclave and opens the sealed P-384 key for its key agreement, after one Touch ID. It returns the two shared secrets, and Go's HPKE derives the key-wrapping key from them;
 3. a plugged-in YubiKey: the hmac-secret gives the private key back (PIN and touch).
 
 A key that the agent tried and failed with (Touch ID cancelled) isn't tried again here: that would only ask a second time.
 
-nimble reaches the Secure Enclave through the Security framework of macOS, without cgo: it imports `dlopen` and `dlsym` from libSystem and calls every other function through the libc call path of the Go runtime, as `golang.org/x/sys/unix` does. A token in clear text opens only when no other user can read its file. nimble never writes one into the config repo, and refuses one it finds there.
+A token in clear text opens only when no other user can read its file. nimble never writes one into the config repo, and refuses one it finds there.
 
 ### Commands
 
@@ -569,7 +571,7 @@ Nothing of this is run by hand: `nimble apply` (and `nimble update`) set it up o
 
 **Grants.** After one use confirmed with Touch ID (or a YubiKey), the agent keeps that token's key-wrapping key in memory — never on disk — for `tokenGrant` of `nimble.yaml` (default `15m`; `0` asks every time; at most `12h`). Every later use of the token extends the grant by another slice, so a token in steady use asks once. A grant is per token: one Touch ID never opens another token. Locking the screen ends every grant (checked every two seconds), and so do sleep and hibernation (the monotonic clock stops while the Mac sleeps, the wall clock doesn't). The next use asks for Touch ID again. The agent reads `tokenGrant` anew for every grant, so a change needs no restart.
 
-macOS remembers a Touch ID for a Secure Enclave key per process: a long-running agent, asked once, would be answered by the key without Touch ID from then on — after a lock, after the grant ran out. So the agent runs every key agreement that no grant answers in a process of its own (`nimble token kek`, hidden), which asks for Touch ID anew and ends. The grants are the only reuse.
+macOS remembers a Touch ID for a Secure Enclave key per process: a long-running agent, asked once, would be answered by the key without Touch ID from then on — after a lock, after the grant ran out. So the agent opens every stanza that no grant answers in a process of its own (`nimble token kek`, hidden), which asks for Touch ID anew and ends. The grants are the only reuse.
 
 **Who is asking.** On its own, the Touch ID dialog of macOS for these keys says only "ctkcardtoken needs to authenticate": not which key, not who asks, not what for. So nimble puts the reason into the dialog itself — for every key use, of a token and of the daily key: it uses a new authentication context (`LAContext`) whose `localizedReason` says what and, on a line of its own, who asks, invalidated right after. macOS shows it below its own words, after an empty line (the period is part of macOS's wording):
 
@@ -579,6 +581,8 @@ ctkcardtoken is trying to
 open token gh
 for git in iTerm.
 ```
+
+The Secure Enclave keys of the enclave helper (the sealing key of a Mac and the post-quantum ssh key) show the same reason: the helper evaluates one `LAContext` with it, and macOS names the helper (`nimble-enclave`) in place of ctkcardtoken.
 
 Who asks is the program and where it was started: the first app up its parent processes ("in iTerm", "in Visual Studio Code", "in claude") — an app's own program, in its `Contents/MacOS`, not a command-line tool it ships (`/usr/bin/git` runs Xcode's git, `Xcode.app/Contents/Developer/usr/bin/git`, which is git, not Xcode) — a nimble command ("for nimble update"), else the first program that isn't a shell or a helper ("in tmux"). For a request through an ssh session it is that `ssh` ("for ssh to swan in iTerm"); a request through a shared connection (ssh/defaults: `ControlMaster`) comes from its background process, `ssh: <control path> [mux]`, whose host nimble finds by comparing that path with the one `ssh -G` gives each host ("for ssh to swan"); a key nimble uses itself, not through the agent, names nimble's own command ("for nimble token print in iTerm").
 
@@ -604,8 +608,8 @@ The agent finds who asks from the process at the other end of its socket (`LOCAL
 
 `nimble agent` is an ssh agent in front of the one in `SSH_AUTH_SOCK`. It passes every ssh request (logins, sudo on the hosts) to that agent unchanged. It also answers two extension requests (`SSH_AGENTC_EXTENSION`) itself:
 
-- `seal-keys@nimblescape.com` lists the keys it opens tokens with: the token keys of this Mac that run a key agreement, and `fido2` when it runs in a terminal and a YubiKey is plugged in.
-- `seal-kek@nimblescape.com` runs the key agreement for one recipient stanza, after Touch ID (or the YubiKey's PIN and touch), and returns only the key-wrapping key of that stanza.
+- `seal-keys@nimblescape.com` lists the keys it opens tokens with: the sealing keys of this Mac, and `fido2` when it runs in a terminal and a YubiKey is plugged in.
+- `seal-kek@nimblescape.com` opens one recipient stanza (its `enc`), after Touch ID (or the YubiKey's PIN and touch), and returns only the key-wrapping key of that stanza.
 
 It listens at `~/.nimble/cache/agent/agent.sock` (folder mode 700). On a Mac launchd runs it and the shells point `SSH_AUTH_SOCK` at it (see [Set up by nimble](#set-up-by-nimble)); by hand, `nimble agent` in a terminal and `export SSH_AUTH_SOCK=~/.nimble/cache/agent/agent.sock` do the same. ssh uses it and forwards it to the managed hosts (`ForwardAgent yes`). It keeps the grants. A program on a host then opens a token sealed for this Mac — the host has the sealed tokens of `tokens/` in its snapshot, so `nimble token print gh` finds one by name there: the private key stays on the Mac, the secret is never written to a file on the host, and each request asks for Touch ID on the Mac, its dialog naming the token and the host (see "Who is asking") — within the grant, not even that. A forwarded agent reaches only the processes of that ssh login, while the login lasts.
 

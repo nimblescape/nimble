@@ -29,7 +29,7 @@ func newPQCheck() *cobra.Command {
 				return errors.New("the enclave helper needs a Mac with macOS 26 or later")
 			}
 			nimble.Say("check the enclave helper of the post-quantum ssh key (" + seal.CompositeType + ")")
-			if err := seal.CheckHelper(nimble.CacheDir("enclave-helper"), nimble.Step); err != nil {
+			if err := seal.CheckHelper(seal.HelperFolder(), nimble.Step); err != nil {
 				return err
 			}
 			nimble.Say("the enclave helper works on this Mac — nothing was kept")

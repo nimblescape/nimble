@@ -1,29 +1,52 @@
 package seal
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/hpke"
+	"crypto/mlkem"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 )
 
-// The algorithms of version 1: ECDH on P-256, HKDF-SHA256, AES-256-GCM.
+// The algorithms of version 1: HPKE (RFC 9180) with the KEM ML-KEM-1024 + P-384
+// (MLKEM1024-P384 of draft-ietf-hpke-pq) and the KDF HKDF-SHA512, then AES-256-GCM. All
+// of them are the Go standard library's.
 //
 //	data key   32 random bytes per sealing
 //	data       nonce (12 random bytes) || AES-256-GCM(data key, nonce, secret, header)
-//	stanza     ephemeral P-256 key e; shared = ECDH(e, recipient) (the x coordinate)
-//	           KEK = HKDF-SHA256(shared, salt = e.pub || recipient.pub, info = kekInfo)
+//	stanza     enc, context = HPKE base mode to the recipient's public key, info = kekInfo,
+//	           export only; KEK = the context's export of kekContext, 32 bytes
 //	           wrapped = AES-256-GCM(KEK, 12 zero bytes, data key, header)
 //	header     the authenticated name and labels (see header)
 //
-// Each KEK encrypts exactly one data key, so a fixed nonce is safe.
-const kekInfo = "nimble seal 1 key-wrapping key"
+// Each KEK encrypts exactly one data key, so a fixed nonce is safe. A recipient's public key
+// is the ML-KEM-1024 encapsulation key (1568 bytes) followed by the uncompressed P-384 point
+// (97 bytes); enc is the ML-KEM-1024 ciphertext (1568 bytes) followed by an ephemeral P-384
+// point (97 bytes).
+const (
+	kekInfo    = "nimble seal 1"
+	kekContext = "key-wrapping key"
+)
+
+var (
+	sealKEM = hpke.MLKEM1024P384()
+	sealKDF = hpke.HKDFSHA512()
+)
+
+// The sizes of a recipient's public key and of enc (p384PointSize: composite.go).
+const (
+	PublicSize = mlkem.EncapsulationKeySize1024 + p384PointSize
+	EncSize    = mlkem.CiphertextSize1024 + p384PointSize
+)
 
 var errWrongKey = errors.New("the key doesn't open this token")
 
@@ -43,19 +66,37 @@ func header(name string, labels Labels) []byte {
 	return []byte(b.String())
 }
 
-// DeriveKEK turns the ECDH shared secret of a stanza into its key-wrapping key. An agent
-// that runs the key agreement for a stanza returns this key, not the raw shared secret.
-func DeriveKEK(shared, ephemeral, public []byte) ([]byte, error) {
-	salt := append(append(make([]byte, 0, len(ephemeral)+len(public)), ephemeral...), public...)
-	return hkdf.Key(sha256.New, shared, salt, kekInfo, 32)
-}
-
 func newGCM(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
 	return cipher.NewGCM(block)
+}
+
+// newKEK runs the sender's side of a stanza for the public key of a recipient: it returns
+// enc, which goes into the stanza, and the stanza's key-wrapping key.
+func newKEK(public []byte) (enc, kek []byte, err error) {
+	pk, err := sealKEM.NewPublicKey(public)
+	if err != nil {
+		return nil, nil, err
+	}
+	enc, s, err := hpke.NewSender(pk, sealKDF, hpke.ExportOnly(), []byte(kekInfo))
+	if err != nil {
+		return nil, nil, err
+	}
+	kek, err = s.Export(kekContext, 32)
+	return enc, kek, err
+}
+
+// kekFor runs the recipient's side of a stanza with private key k: it returns the
+// key-wrapping key of the stanza with enc. An agent that opens a stanza returns this key.
+func kekFor(k hpke.PrivateKey, enc []byte) ([]byte, error) {
+	r, err := hpke.NewRecipient(enc, k, sealKDF, hpke.ExportOnly(), []byte(kekInfo))
+	if err != nil {
+		return nil, errWrongKey
+	}
+	return r.Export(kekContext, 32)
 }
 
 func (t *Token) encrypt(secret []byte, to []Recipient) error {
@@ -76,22 +117,9 @@ func (t *Token) encrypt(secret []byte, to []Recipient) error {
 	t.data = gcm.Seal(nonce, nonce, secret, ad)
 	t.stanzas = nil
 	for _, r := range to {
-		pub, err := ecdh.P256().NewPublicKey(r.Public)
+		enc, kek, err := newKEK(r.Public)
 		if err != nil {
 			return fmt.Errorf("recipient %s: %w", r.Name, err)
-		}
-		eph, err := ecdh.P256().GenerateKey(rand.Reader)
-		if err != nil {
-			return err
-		}
-		shared, err := eph.ECDH(pub)
-		if err != nil {
-			return fmt.Errorf("recipient %s: %w", r.Name, err)
-		}
-		kek, err := DeriveKEK(shared, eph.PublicKey().Bytes(), r.Public)
-		clear(shared)
-		if err != nil {
-			return err
 		}
 		kgcm, err := newGCM(kek)
 		clear(kek)
@@ -99,7 +127,7 @@ func (t *Token) encrypt(secret []byte, to []Recipient) error {
 			return err
 		}
 		wrapped := kgcm.Seal(nil, make([]byte, kgcm.NonceSize()), dek, ad)
-		t.stanzas = append(t.stanzas, stanza{Recipient: r, Ephemeral: eph.PublicKey().Bytes(), Wrapped: wrapped})
+		t.stanzas = append(t.stanzas, stanza{Recipient: r, Ephemeral: enc, Wrapped: wrapped})
 	}
 	return nil
 }
@@ -131,17 +159,65 @@ func (t *Token) decrypt(s stanza, kek []byte) ([]byte, error) {
 	return secret, nil
 }
 
-// fido2Key derives the P-256 key of a FIDO2 recipient from the hmac-secret of its credential.
-// A scalar out of range (probability about 2^-32) takes the next counter.
-func fido2Key(hmacSecret []byte) (*ecdh.PrivateKey, error) {
-	for i := 0; i < 16; i++ {
-		d, err := hkdf.Key(sha256.New, hmacSecret, nil, fmt.Sprintf("nimble seal 1 fido2 p256 %d", i), 32)
-		if err != nil {
-			return nil, err
-		}
-		if k, err := ecdh.P256().NewPrivateKey(d); err == nil {
-			return k, nil
-		}
+// fido2Key derives the key of a FIDO2 recipient from the hmac-secret of its credential.
+func fido2Key(hmacSecret []byte) (hpke.PrivateKey, error) {
+	ikm, err := hkdf.Key(sha512.New, hmacSecret, nil, "nimble seal 1 fido2", 64)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("no P-256 key from this hmac-secret")
+	defer clear(ikm)
+	return sealKEM.DeriveKeyPair(ikm)
+}
+
+// knownKey is the private key of a stanza whose two shared secrets were computed
+// elsewhere: the enclave helper decapsulates in the Secure Enclave and runs the P-384 key
+// agreement with one Touch ID, and Go's HPKE does the rest. public is the recipient's
+// public key, enc the stanza's, pq the ML-KEM-1024 shared secret and t the P-384 one.
+func knownKey(public, enc, pq, t []byte) (hpke.PrivateKey, error) {
+	if len(public) != PublicSize || len(enc) != EncSize || len(pq) != mlkem.SharedKeySize || len(t) != 48 {
+		return nil, errors.New("wrong length of a key, a ciphertext or a shared secret")
+	}
+	ek, err := mlkem.NewEncapsulationKey1024(public[:mlkem.EncapsulationKeySize1024])
+	if err != nil {
+		return nil, err
+	}
+	pub, err := ecdh.P384().NewPublicKey(public[mlkem.EncapsulationKeySize1024:])
+	if err != nil {
+		return nil, err
+	}
+	return hpke.NewHybridPrivateKey(
+		knownDecapsulation{ek: ek, ct: enc[:mlkem.CiphertextSize1024], shared: pq},
+		knownExchange{pub: pub, peer: enc[mlkem.CiphertextSize1024:], shared: t})
+}
+
+// knownDecapsulation is the ML-KEM-1024 half of knownKey: it answers only its ciphertext.
+type knownDecapsulation struct {
+	ek         *mlkem.EncapsulationKey1024
+	ct, shared []byte
+}
+
+func (d knownDecapsulation) Encapsulator() crypto.Encapsulator { return d.ek }
+
+func (d knownDecapsulation) Decapsulate(ct []byte) ([]byte, error) {
+	if !bytes.Equal(ct, d.ct) {
+		return nil, errors.New("another ML-KEM-1024 ciphertext than the one decapsulated")
+	}
+	return bytes.Clone(d.shared), nil
+}
+
+// knownExchange is the P-384 half of knownKey: it answers only its peer point.
+type knownExchange struct {
+	pub          *ecdh.PublicKey
+	peer, shared []byte
+}
+
+func (x knownExchange) PublicKey() *ecdh.PublicKey { return x.pub }
+
+func (x knownExchange) Curve() ecdh.Curve { return ecdh.P384() }
+
+func (x knownExchange) ECDH(peer *ecdh.PublicKey) ([]byte, error) {
+	if !bytes.Equal(peer.Bytes(), x.peer) {
+		return nil, errors.New("another P-384 point than the one agreed with")
+	}
+	return bytes.Clone(x.shared), nil
 }

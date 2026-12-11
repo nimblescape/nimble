@@ -242,7 +242,7 @@ func Parse(data []byte) (*Token, error) {
 	for _, name := range d.order["recipients"] {
 		f := strings.Fields(d.maps["recipients"][name])
 		if len(f) != 5 {
-			return nil, fmt.Errorf("recipient %s: expected kind, public key, handle, ephemeral key and wrapped key", name)
+			return nil, fmt.Errorf("recipient %s: expected kind, public key, handle, encapsulated key and wrapped key", name)
 		}
 		s := stanza{Recipient: Recipient{Name: name, Kind: f[0]}}
 		for i, p := range []*[]byte{&s.Public, &s.Handle, &s.Ephemeral, &s.Wrapped} {
@@ -253,8 +253,8 @@ func Parse(data []byte) (*Token, error) {
 		if err := checkRecipient(s.Recipient); err != nil {
 			return nil, err
 		}
-		if len(s.Ephemeral) != 65 || len(s.Wrapped) != 48 {
-			return nil, fmt.Errorf("recipient %s: wrong length of the ephemeral or wrapped key", name)
+		if len(s.Ephemeral) != EncSize || len(s.Wrapped) != 48 {
+			return nil, fmt.Errorf("recipient %s: wrong length of the encapsulated or wrapped key", name)
 		}
 		t.stanzas = append(t.stanzas, s)
 	}

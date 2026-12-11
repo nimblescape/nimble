@@ -120,7 +120,7 @@ func helperSign(blob, data []byte, reason string) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("no such post-quantum key on this Mac")
 	}
-	h, err := seal.BuildHelper(nimble.CacheDir("enclave-helper"))
+	h, err := seal.EnclaveHelper()
 	if err != nil {
 		return nil, err
 	}

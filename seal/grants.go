@@ -12,7 +12,7 @@ import (
 // Grants let nimble agent open a token again without asking: after one use confirmed with
 // Touch ID (or a YubiKey), the agent keeps that token's key-wrapping key in memory for a
 // slice of time, and every later use of the token extends the grant by another slice. A
-// grant is per token (per recipient stanza: its ephemeral key is part of the request), so
+// grant is per token (per recipient stanza: its enc is part of the request), so
 // one confirmation never opens another token. Revoke ends every grant: Watch calls it when
 // the screen locks or the Mac sleeps, so the next use asks for Touch ID again.
 type Grants struct {
@@ -45,10 +45,10 @@ func (g *Grants) slice() time.Duration {
 	return g.Slice()
 }
 
-// grantKey names one request: the recipient and the token's ephemeral key.
-func grantKey(kind string, public, handle, eph []byte) [32]byte {
+// grantKey names one request: the recipient and the enc of the token's stanza.
+func grantKey(kind string, public, handle, enc []byte) [32]byte {
 	h := sha256.New()
-	for _, part := range [][]byte{[]byte(kind), public, handle, eph} {
+	for _, part := range [][]byte{[]byte(kind), public, handle, enc} {
 		var n [4]byte
 		binary.BigEndian.PutUint32(n[:], uint32(len(part)))
 		h.Write(n[:])

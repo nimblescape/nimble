@@ -3,7 +3,6 @@
 package macos
 
 import (
-	"crypto/ecdh"
 	"crypto/rand"
 	"errors"
 	"testing"
@@ -18,15 +17,8 @@ func TestAuthContext(t *testing.T) {
 	}
 	endContext(ctx)
 
-	peer, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	hash := make([]byte, 20)
 	rand.Read(hash) // no key has it: the lookup finds nothing, Touch ID isn't asked
-	if _, err := ECDH(hash, peer.PublicKey().Bytes(), "open token test for nobody"); !errors.Is(err, ErrNoKey) {
-		t.Fatalf("a key that isn't here: %v", err)
-	}
 	if _, err := Sign(hash, []byte("data"), "log in to nowhere as nobody"); !errors.Is(err, ErrNoKey) {
 		t.Fatalf("signing with a key that isn't here: %v", err)
 	}
