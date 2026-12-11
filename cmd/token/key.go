@@ -82,11 +82,6 @@ func newKey() *cobra.Command {
 	return cmd
 }
 
-func keyPath(r seal.Recipient) string {
-	kind, name, _ := strings.Cut(r.Name, "/")
-	return filepath.Join(seal.KeysDir(), kind, name+".yaml")
-}
-
 func newKeyList() *cobra.Command {
 	return &cobra.Command{
 		Use: "list", Short: "Show the registered sealing keys, and the keys of this Mac's Secure Enclave", Args: cobra.NoArgs,
@@ -275,28 +270,25 @@ func newKeyRemove() *cobra.Command {
 			if err := nimble.Editable(); err != nil {
 				return err
 			}
-			rs, err := seal.Recipients()
-			if err != nil {
+			// by its file, so that a file nimble can't read any more goes as well
+			name := args[0]
+			kind, base, ok := strings.Cut(name, "/")
+			path := filepath.Join(seal.KeysDir(), kind, base+".yaml")
+			if !ok || !keyNameRe.MatchString(kind) || !keyNameRe.MatchString(base) || !nimble.Exists(path) {
+				return errors.New("no sealing key " + name + " (nimble token key list)")
+			}
+			if rs, err := seal.Recipients(); err == nil && len(rs) == 1 {
+				nimble.Warn("this is the last sealing key: no new token can be sealed until another one is registered")
+			}
+			if err := os.Remove(path); err != nil {
 				return err
 			}
-			for _, r := range rs {
-				if r.Name != args[0] {
-					continue
-				}
-				if len(rs) == 1 {
-					nimble.Warn("this is the last sealing key: no new token can be sealed until another one is registered")
-				}
-				if err := os.Remove(keyPath(r)); err != nil {
-					return err
-				}
-				nimble.Say("removed keys/seal/" + r.Name + ".yaml")
-				if err := nimble.Record("keys: remove seal/"+r.Name, "keys"); err != nil {
-					return err
-				}
-				nimble.Step("tokens stay sealed for it until nimble token reseal seals them for the remaining keys")
-				return nil
+			nimble.Say("removed keys/seal/" + name + ".yaml")
+			if err := nimble.Record("keys: remove seal/"+name, "keys"); err != nil {
+				return err
 			}
-			return errors.New("no sealing key " + args[0] + " (nimble token key list)")
+			nimble.Step("tokens stay sealed for it until nimble token reseal seals them for the remaining keys")
+			return nil
 		},
 	}
 }

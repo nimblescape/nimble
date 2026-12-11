@@ -304,7 +304,7 @@ func LoadRecipients(dir string) ([]Recipient, error) {
 		name := filepath.Base(filepath.Dir(f)) + "/" + strings.TrimSuffix(filepath.Base(f), ".yaml")
 		r, err := ParseRecipient(name, data)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
+			return nil, fmt.Errorf("%s: %w (nimble token key remove %s removes it)", f, err, name)
 		}
 		out = append(out, r)
 	}
