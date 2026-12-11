@@ -137,25 +137,16 @@ func Apply(o Options) error {
 	if err := TokenShims(); err != nil {
 		nimble.Warn("programs of the sealed tokens: " + err.Error())
 	}
-	before := binStamp()
+	before := InstalledStamp()
 	if err := SelfBuild(); err != nil { // a development checkout (NIMBLE_SRC); otherwise nothing
 		return err
 	}
 	if Darwin() { // last: it runs the nimble just built
-		if err := AgentService(binStamp() != before); err != nil {
+		if err := AgentService(InstalledStamp() != before); err != nil {
 			nimble.Warn("nimble agent: " + err.Error())
 		}
 	}
 	return toolErr
-}
-
-// binStamp tells two versions of ~/.local/bin/nimble apart (a rebuild replaces the file).
-func binStamp() string {
-	fi, err := os.Stat(filepath.Join(nimble.Home(), ".local", "bin", "nimble"))
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
 }
 
 // backup moves ~/<rel> into this run's backup folder.

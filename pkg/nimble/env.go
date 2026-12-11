@@ -146,6 +146,24 @@ func Run(name string, args ...string) error {
 	return cmd.Run()
 }
 
+// childEnv marks a nimble that another nimble runs as a part of its own command.
+const childEnv = "NIMBLE_CHILD"
+
+// RunNimble runs another nimble binary as a part of this command, with the terminal
+// attached: nimble update has the version it just installed do the steps that write what
+// only that version may write.
+func RunNimble(bin string, args ...string) error {
+	stopSpinner()
+	cmd := exec.Command(bin, args...)
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// IsChild reports whether RunNimble started this nimble: the command it is a part of ends
+// with the reminder of unpublished changes, and nobody typed this one.
+func IsChild() bool { return os.Getenv(childEnv) != "" }
+
 // Script runs one of the repo's bash scripts with the terminal attached.
 func Script(name string, args ...string) error {
 	return Run("bash", append([]string{RepoFile(name)}, args...)...)

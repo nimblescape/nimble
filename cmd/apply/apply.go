@@ -20,10 +20,11 @@ func NewCmdApply() *cobra.Command {
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			before := setup.InstalledStamp()
 			if err := setup.Apply(o); err != nil {
 				return err
 			}
-			return token.Setup() // a Mac: the agent, its sealing key, gh's login sealed (asks first)
+			return token.SetupAfter(before) // a Mac: the agent, its sealing key, gh's login sealed (asks first)
 		},
 	}
 	cmd.Flags().BoolVar(&o.NoTools, "no-tools", false, "only configs, no tools")

@@ -228,10 +228,7 @@ outer:
 // nimbleBin is how git calls nimble: the installed binary by its full path, as an editor
 // runs git without the shell's PATH.
 func nimbleBin() string {
-	if bin := agentBin(); bin != "" {
-		return bin
-	}
-	if bin := filepath.Join(nimble.Home(), ".local", "bin", "nimble"); nimble.Exists(bin) {
+	if bin := InstalledBin(); bin != "" {
 		return bin
 	}
 	return "nimble"

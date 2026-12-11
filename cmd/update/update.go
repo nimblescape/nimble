@@ -68,12 +68,10 @@ func local() error {
 		}
 	}
 	nimble.Step("apply")
+	before := setup.InstalledStamp()
 	applied := setup.Apply(setup.Options{Upgrade: true})
 	if applied != nil && !errors.Is(applied, setup.ErrTools) {
 		return applied
-	}
-	if err := token.Setup(); err != nil { // a Mac: the agent, its sealing key, gh's login sealed (asks first)
-		nimble.Warn("tokens: " + err.Error())
 	}
 	// a tool that failed to install doesn't hold up the hardening (it syncs the keys)
 	if nimble.IsDebian() {
@@ -83,6 +81,11 @@ func local() error {
 	}
 	if !nimble.IsSnapshot() { // a host gets nimble from the workstation
 		self.AutoUpgrade()
+	}
+	// last, so that a nimble installed above does it: a Mac's agent, its sealing key, gh's
+	// login sealed (asks first)
+	if err := token.SetupAfter(before); err != nil {
+		nimble.Warn("tokens: " + err.Error())
 	}
 	return applied
 }

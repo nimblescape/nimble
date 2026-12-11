@@ -38,7 +38,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, nimble.Red("error:"), err)
 		status = 1
 	}
-	if remind(ran) {
+	if remind(ran) && !nimble.IsChild() {
 		push.WarnUnpublished() // last, on stderr: $(nimble path) stays clean
 	}
 	os.Exit(status)

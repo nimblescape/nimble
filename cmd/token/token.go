@@ -57,6 +57,22 @@ func resolve(ref string) (*seal.Token, error) {
 	return seal.Get(ref)
 }
 
+// tokenFile finds the file of a token by name or path, as resolve does, without reading it.
+func tokenFile(ref string) (string, error) {
+	if !isPath(ref) {
+		return seal.File(ref)
+	}
+	path := expand(ref)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errors.New(nimble.Tilde(path) + " is not a file")
+	}
+	return path, nil
+}
+
 func isPath(ref string) bool {
 	if strings.ContainsRune(ref, '/') || strings.HasPrefix(ref, "~") {
 		return true
@@ -534,26 +550,38 @@ func newRemove() *cobra.Command {
 		Use: "remove <name|path>", Short: "Delete a token", Args: cobra.ExactArgs(1),
 		ValidArgsFunction: completeTokens,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t, err := resolve(args[0])
+			// by its file, so that one nimble can't read (any more) goes as well
+			path, err := tokenFile(args[0])
 			if err != nil {
 				return err
 			}
-			if inRepo(t.Path) {
+			name := strings.TrimSuffix(filepath.Base(path), ".yaml")
+			forGh := name == "gh"
+			if t, err := seal.Load(path); err != nil {
+				nimble.Warn("nimble can't read this token: " + err.Error())
+			} else {
+				name, forGh = t.Name, t.Labels["command"] == "gh"
+			}
+			if inRepo(path) {
 				if err := nimble.Editable(); err != nil {
 					return err
 				}
 			}
-			if nimble.Interactive() && !nimble.Confirm("Delete the token "+t.Name+" ("+nimble.Tilde(t.Path)+")?", false) {
+			if nimble.Interactive() && !nimble.Confirm("Delete the token "+name+" ("+nimble.Tilde(path)+")?", false) {
 				return nimble.ErrCancelled
 			}
-			if err := os.Remove(t.Path); err != nil {
+			if err := os.Remove(path); err != nil {
 				return err
 			}
-			nimble.Say("deleted " + nimble.Tilde(t.Path))
+			nimble.Say("deleted " + nimble.Tilde(path))
 			// its program in ~/.local/bin and git's credential helper go with it: left behind,
 			// they would ask for a token that is gone, and the command and git would fail
 			err = errors.Join(setup.TokenShims(), setup.GitHelpers())
-			return errors.Join(err, record("tokens: remove "+t.Name, t.Path))
+			if forGh && setup.Darwin() { // nor does the next apply offer to seal gh's login again
+				decline(askSealGh)
+				nimble.Step("gh uses its own login again (gh auth login); nimble token setup seals it")
+			}
+			return errors.Join(err, record("tokens: remove "+name, path))
 		},
 	}
 }

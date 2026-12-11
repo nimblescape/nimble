@@ -124,16 +124,37 @@ func Get(name string) (*Token, error) {
 
 // GetIn reads the token with this name from dir: <name>.yaml, else the file <name>.
 func GetIn(dir, name string) (*Token, error) {
-	if err := CheckName(name); err != nil {
+	path, err := fileIn(dir, name)
+	if err != nil {
 		return nil, err
+	}
+	return Load(path)
+}
+
+// File returns the file of the token with this name, in LocalDir, else in Dir, without
+// reading it: it may be one that Get refuses.
+func File(name string) (string, error) {
+	path, err := fileIn(LocalDir(), name)
+	if !errors.Is(err, ErrNotFound) {
+		return path, err
+	}
+	if path, err = fileIn(Dir(), name); errors.Is(err, ErrNotFound) {
+		return "", fmt.Errorf("%w: no token %s in %s or %s", ErrNotFound, name, LocalDir(), Dir())
+	}
+	return path, err
+}
+
+func fileIn(dir, name string) (string, error) {
+	if err := CheckName(name); err != nil {
+		return "", err
 	}
 	for _, f := range []string{name + ".yaml", name} {
 		path := filepath.Join(dir, f)
 		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
-			return Load(path)
+			return path, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: no token %s in %s", ErrNotFound, name, dir)
+	return "", fmt.Errorf("%w: no token %s in %s", ErrNotFound, name, dir)
 }
 
 // Find returns the one token in LocalDir and Dir that has every label in want. It returns

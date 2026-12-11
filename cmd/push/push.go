@@ -268,6 +268,7 @@ func checkTokens() error {
 	bad := err != nil
 	if err != nil {
 		nimble.Warn(err.Error())
+		nimble.Step("nimble token remove <name> deletes a token that can't be read")
 	}
 	for _, t := range ts {
 		if !t.Sealed() {

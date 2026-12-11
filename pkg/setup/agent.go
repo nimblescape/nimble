@@ -63,9 +63,10 @@ func agentPlist(bin string) string {
 `
 }
 
-// agentBin is the installed nimble the launchd job runs: ~/.local/bin/nimble (a release or a
-// build from NIMBLE_SRC), else Homebrew's; "" for one that isn't installed (go run, tests).
-func agentBin() string {
+// InstalledBin is the installed nimble, which the launchd job and git run: ~/.local/bin/nimble
+// (a release or a build from NIMBLE_SRC), else Homebrew's; "" for one that isn't installed
+// (go run, tests).
+func InstalledBin() string {
 	if bin := filepath.Join(nimble.Home(), ".local", "bin", "nimble"); nimble.Exists(bin) {
 		return bin
 	}
@@ -75,10 +76,20 @@ func agentBin() string {
 	return ""
 }
 
+// InstalledStamp tells two versions of the installed nimble apart (a rebuild or an upgrade
+// replaces the file): another stamp than before means that this process runs the old code.
+func InstalledStamp() string {
+	fi, err := os.Stat(InstalledBin())
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
+}
+
 // AgentService keeps nimble agent's launchd job in place and running on this Mac: written
 // and loaded when missing or changed, restarted with restart (a new nimble binary).
 func AgentService(restart bool) error {
-	bin := agentBin()
+	bin := InstalledBin()
 	if !Darwin() || bin == "" {
 		return nil
 	}

@@ -37,23 +37,57 @@ func newSetup() *cobra.Command {
 			    git=github.com+gist.github.com), opened once to check it, then gh is logged out.
 			    gh and git get the token from then on — here and on every host.
 
-			The steps that need Touch ID ask first, and only on a terminal.
+			The steps that need Touch ID ask first, and only on a terminal. nimble apply and
+			update don't ask again what was answered with no; this command does.
 		`),
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error { return Setup() },
+		// as a child it is the last part of nimble apply or update (SetupAfter)
+		RunE: func(cmd *cobra.Command, args []string) error { return Setup(nimble.IsChild()) },
 	}
 }
 
-// Setup sets tokens up on a Mac workstation (nimble token setup, and nimble apply on a
-// terminal). Elsewhere it does nothing.
-func Setup() error {
+// SetupAfter is Setup at the end of nimble apply and update. They may have installed another
+// nimble (before is setup.InstalledStamp from before that): then that one does it, in a
+// process of its own. This process still runs the old code, and the keys and tokens it made
+// could be in a format the new one doesn't read.
+func SetupAfter(before string) error {
+	if !setup.Darwin() {
+		return nil
+	}
+	if setup.InstalledStamp() == before {
+		return Setup(true)
+	}
+	return setupWith(setup.InstalledBin())
+}
+
+func setupWith(bin string) error {
+	if err := nimble.RunNimble(bin, "token", "setup"); err != nil {
+		return errors.New("nimble token setup of the new nimble failed (see above) — run it again")
+	}
+	return nil
+}
+
+// Setup sets tokens up on a Mac workstation. Elsewhere it does nothing. auto: nimble apply or
+// update does it, and leaves out the questions answered with no before.
+func Setup(auto bool) error {
 	if !setup.Darwin() {
 		return nil
 	}
 	if err := setup.AgentService(false); err != nil {
 		nimble.Warn("nimble agent: " + err.Error())
 	}
+	err := sealHere(auto)
+	// the programs and git helpers of the sealed tokens there are now, whatever the answers:
+	// also ones sealed earlier, and none for a token that is gone
+	return errors.Join(err, setup.TokenShims(), setup.GitHelpers())
+}
+
+// sealHere makes this Mac's sealing key, if it has none, and seals gh's login.
+func sealHere(auto bool) error {
 	if !thisMacSeals() {
+		if auto && declined(askSealingKey) {
+			return nil
+		}
 		if err := seal.EnclaveSupported(); err != nil {
 			nimble.Step("sealed tokens on this Mac: " + err.Error())
 			return nil
@@ -62,21 +96,14 @@ func Setup() error {
 			nimble.Step("this Mac has no sealing key yet: nimble token setup (on a terminal, Touch ID)")
 			return nil
 		}
-		if !nimble.Confirm("Create this Mac's sealing key in its Secure Enclave (Touch ID), for sealed tokens?", true) {
+		if !ask(askSealingKey, "Create this Mac's sealing key in its Secure Enclave (Touch ID), for sealed tokens?", true) {
 			return nil
 		}
 		if err := enclaveKey(); err != nil {
 			return err
 		}
 	}
-	if err := importGh(); err != nil {
-		return err
-	}
-	// the programs and git helpers of every sealed token, also ones sealed earlier
-	if err := setup.TokenShims(); err != nil {
-		return err
-	}
-	return setup.GitHelpers()
+	return importGh(auto)
 }
 
 // thisMacSeals reports whether a registered sealing key is in this Mac's Secure Enclave.
@@ -93,8 +120,12 @@ func thisMacSeals() bool {
 var ghAccount = regexp.MustCompile(`account (\S+)`)
 
 // importGh seals gh's login when no sealed token stands in for gh yet, checks that it opens,
-// commits it and logs gh out: gh and git take the sealed token from then on.
-func importGh() error {
+// commits it and logs gh out: gh and git take the sealed token from then on. auto: not after
+// an earlier no.
+func importGh(auto bool) error {
+	if auto && declined(askSealGh) {
+		return nil
+	}
 	if _, err := exec.LookPath("gh"); err != nil {
 		return nil
 	}
@@ -119,7 +150,9 @@ func importGh() error {
 		nimble.Step("gh's login isn't sealed yet: nimble token setup (on a terminal, Touch ID)")
 		return nil
 	}
-	if !nimble.Confirm("Seal gh's login as a token (Touch ID once to check it) and log gh out? gh and git then take the sealed token, here and on the hosts.", true) {
+	// no by default: it logs gh out, and what changes gh's own login (gh auth refresh, to add
+	// a scope) doesn't work with a sealed token
+	if !ask(askSealGh, "Seal gh's login as a token (Touch ID once to check it) and log gh out? gh and git then take the sealed token, here and on the hosts.", false) {
 		return nil
 	}
 	if err := nimble.Editable(); err != nil {
