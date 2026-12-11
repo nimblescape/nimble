@@ -117,6 +117,8 @@ func Apply(o Options) error {
 			if err := SSHClient(o.Upgrade); err != nil {
 				nimble.Warn("ssh for the hardware keys: " + err.Error())
 				toolErr = ErrTools
+			} else if err := SSHConfig(c); err != nil { // a new ssh may know the post-quantum key's type
+				nimble.Warn("ssh config: " + err.Error())
 			}
 		}
 		if err := InstallTools(r.Tools); err != nil {

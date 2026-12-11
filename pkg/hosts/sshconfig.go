@@ -21,8 +21,10 @@ import (
 const SnapshotSSHConfig = "ssh/config"
 
 // SSHConfig renders the workstation's ssh client entries for all hosts: each uses the daily
-// key of its domain; managed hosts forward the agent (sudo there asks for Touch ID).
-func SSHConfig(c *config.Config, handle func(label string) string) string {
+// key of its domain; managed hosts forward the agent (sudo there asks for Touch ID). pq is
+// the post-quantum key of a label ("" for none): ssh offers it first, and a host that
+// doesn't take it gets the daily key next.
+func SSHConfig(c *config.Config, handle, pq func(label string) string) string {
 	hs, _ := config.Hosts()
 	var b strings.Builder
 	for _, h := range hs {
@@ -31,6 +33,9 @@ func SSHConfig(c *config.Config, handle func(label string) string) string {
 		}
 		var ids []string
 		if d, err := c.Domain(h.Domain); err == nil {
+			if p := pq(d.Label); p != "" {
+				ids = append(ids, nimble.Tilde(p))
+			}
 			ids = append(ids, nimble.Tilde(handle(d.Label)))
 			if old := handle(d.Label) + ".old"; nimble.Exists(old) { // a renewed daily key: until this host has the new one
 				ids = append(ids, nimble.Tilde(old))

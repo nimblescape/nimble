@@ -1,0 +1,136 @@
+package keys
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nimblescape/nimble/pkg/config"
+	"github.com/nimblescape/nimble/seal"
+)
+
+// helperKey is a key as the enclave helper makes it, with software keys in place of the
+// Secure Enclave's handles.
+func helperKey(t *testing.T) seal.HelperKey {
+	t.Helper()
+	pq, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := ec.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seal.HelperKey{MLDSAKey: []byte("handle"), MLDSAPublic: pq.PublicKey().Bytes(),
+		SealerKey: []byte("sealer"), SealedP384: []byte("sealed"), P384Public: q}
+}
+
+func TestPostQuantumRepo(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("NIMBLE_HOME", repo)
+	w := func(rel, body string) {
+		p := filepath.Join(repo, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	w("keys/enclave/mac-ssh.pub", "sk-ecdsa-sha2-nistp256@openssh.com AAAA mac-ssh\n")
+	w("keys/pq/mac-ssh.pub", "ssh-mldsa87-p384 BBBB mac-ssh\n")
+	w("keys/pq/mac-htl.pub", "ssh-mldsa87-p384 CCCC mac-htl\n")
+	w("keys/pq/odd-ssh.pub", "ssh-ed25519 DDDD odd-ssh\n") // not a post-quantum key
+	w("keys/yubikey/safe.pub", "sk-ssh-ed25519@openssh.com EEEE safe\n")
+	d := config.Domain{Name: "home", Label: "ssh"}
+
+	var trusted []string
+	for _, k := range Trusted(d) {
+		trusted = append(trusted, k.Kind+"/"+k.Name)
+	}
+	if len(trusted) != 2 || trusted[0] != "enclave/mac-ssh" || trusted[1] != "yubikey/safe" {
+		t.Errorf("trusted %v: the post-quantum keys are apart", trusted)
+	}
+	pq := PostQuantum(d)
+	if len(pq) != 1 || pq[0].Name != "mac-ssh" || pq[0].Machine != "mac" || pq[0].Label != "ssh" || pq[0].Line() != "ssh-mldsa87-p384 BBBB mac-ssh" {
+		t.Errorf("post-quantum %+v", pq)
+	}
+}
+
+func TestAccepts(t *testing.T) {
+	sshdT := "port 22\npubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa87-p384,rsa-sha2-512\nkexalgorithms mlkem768x25519-sha256\n"
+	if !Accepts(sshdT, seal.CompositeType) {
+		t.Error("the type is in the list")
+	}
+	for _, out := range []string{
+		"pubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa87-p384-cert\n", // only its certificates
+		"hostkeyalgorithms ssh-mldsa87-p384\npubkeyacceptedalgorithms ssh-ed25519\n",
+		"",
+	} {
+		if Accepts(out, seal.CompositeType) {
+			t.Errorf("accepted in %q", out)
+		}
+	}
+	if !Accepts("PubkeyAcceptedAlgorithms ssh-mldsa87-p384\n", seal.CompositeType) {
+		t.Error("ssh -G and sshd -T print the keyword in lower case, but either case means it")
+	}
+}
+
+func TestLocalPQ(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := LoadPQ("ssh"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no key yet: %v", err)
+	}
+	k := helperKey(t)
+	if err := SavePQ("ssh", k, "mac-ssh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePQ("ssh", helperKey(t), "mac-ssh"); err == nil {
+		t.Error("an existing key was replaced: its Secure Enclave key would be lost")
+	}
+	info, err := os.Stat(PQPath("ssh") + ".enclave")
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("handles: %v %v", info, err)
+	}
+	pub := Parse(readFile(t, PQPath("ssh")+".pub"))
+	if pub.Type != seal.CompositeType || pub.Comment != "mac-ssh" || pub.Key != base64.StdEncoding.EncodeToString(k.Public().Blob()) {
+		t.Errorf("public key line %+v", pub)
+	}
+	l, err := LoadPQ("ssh")
+	if err != nil || string(l.Key.MLDSAKey) != "handle" || l.Label != "ssh" {
+		t.Fatalf("load: %+v %v", l, err)
+	}
+	if err := SavePQ("htl", helperKey(t), "mac-htl"); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(PQPath("bad")+".enclave", []byte("{"), 0o600)
+	var labels []string
+	for _, l := range LocalPQs() {
+		labels = append(labels, l.Label)
+	}
+	if len(labels) != 2 || labels[0] != "htl" || labels[1] != "ssh" {
+		t.Errorf("local keys %v (an unreadable file is left out)", labels)
+	}
+
+	// the public key line comes back when it is gone, and stays when it is right
+	os.Remove(PQPath("ssh") + ".pub")
+	if err := WritePQPublic(l, "mac-ssh"); err != nil || Parse(readFile(t, PQPath("ssh")+".pub")).ID() != pub.ID() {
+		t.Errorf("rewritten: %v", err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

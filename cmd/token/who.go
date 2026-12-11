@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/nimblescape/nimble/pkg/config"
+	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 )
@@ -319,6 +320,11 @@ func keyName(blob []byte) string {
 				return "the old daily key " + strings.TrimSuffix(label, ".old")
 			}
 			return "the daily key " + label
+		}
+	}
+	for _, l := range keys.LocalPQs() {
+		if bytes.Equal(l.Blob(), blob) {
+			return "the post-quantum key " + l.Label
 		}
 	}
 	yubis, _ := filepath.Glob(nimble.RepoFile("keys", "yubikey", "*.pub"))

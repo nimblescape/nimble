@@ -55,7 +55,8 @@ func Snapshot(name string) (string, error) {
 	if nimble.Exists(filepath.Join(repo, "personal", "shell")) {
 		files = append(files, "personal/shell")
 	}
-	for _, k := range keys.Trusted(d) {
+	// the post-quantum keys too: the host authorizes them once its OpenSSH accepts the type
+	for _, k := range append(keys.Trusted(d), keys.PostQuantum(d)...) {
 		rel, _ := filepath.Rel(repo, k.Path())
 		files = append(files, rel)
 	}

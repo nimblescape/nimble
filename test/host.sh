@@ -25,10 +25,11 @@ ssh-keygen -q -t ed25519 -N "" -C host-test -f "$work/key"
 
 # the snapshot a workstation would send for the host "devbox"
 snap=$work/snap
-mkdir -p "$snap"/{hosts,templates,toolchain,keys/yubikey}
+mkdir -p "$snap"/{hosts,templates,toolchain,keys/yubikey,keys/pq}
 cp -R pkg/skeleton/files/shell "$snap/shell"
 cp pkg/skeleton/files/toolchain/pins.yaml "$snap/toolchain/"
 cp "$work/key.pub" "$snap/keys/yubikey/test.pub"
+cp seal/testdata/composite/openssh.pub "$snap/keys/pq/mac-ssh.pub" # a post-quantum key (its private half is gone)
 printf 'address: devbox.example.com\nuser: debian\ntools: []\nservices:\n  - service: claude\n    repo: owner/app\n    state: enabled\n' >"$snap/hosts/devbox.yaml"
 printf 'description: no tools\ntools: []\n' >"$snap/templates/plain.yaml"
 printf 'format: 2\ndefaultTemplate: plain\ndomains:\n  main:\n    label: ssh\nlinks: []\n' >"$snap/nimble.yaml"
@@ -66,13 +67,23 @@ for image in "${images[@]}"; do
   root 'test "$(cut -d" " -f1 /usr/local/share/pam_rssh.version)" = "'"$(cat pkg/harden/module/VERSION)"'"' || fail "pam_rssh marker"
   root 'id -nG other | grep -qvw sudo' || fail "other is still in group sudo"
   ok "sshd, PAM, keys, sudo group"
-  # nimble uses the post-quantum ssh key once the release's own OpenSSH accepts its type: this
-  # line, in the weekly Distros run too, shows when a supported release does
+  # a host takes the post-quantum ssh key once its own OpenSSH knows the type: this line, in
+  # the weekly Distros run too, shows when a supported release does
   pq=no
   root 'sshd -T 2>/dev/null | grep -i "^pubkeyacceptedalgorithms " | cut -d" " -f2 | tr , "\n" | grep -qx ssh-mldsa87-p384' && pq=yes
   info="$(root 'ssh -V 2>&1'), accepts ssh-mldsa87-p384: $pq"
   echo "  info $info"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- \`$image\` $arch: $info" >>"$GITHUB_STEP_SUMMARY"
+  # the post-quantum key is authorized for the login on every release, never for sudo; an
+  # sshd that doesn't know the type skips the line without a word, and the next key logs in
+  root 'grep -q "^ssh-mldsa87-p384 " /home/debian/.ssh/authorized_keys && ! grep -q mldsa /etc/security/authorized_keys/debian.keys' ||
+    fail "the post-quantum key is not where it belongs"
+  root '/usr/sbin/sshd -p 2222 -o PidFile=/tmp/sshd-pq.pid -E /tmp/sshd-pq.log' || fail "sshd on port 2222"
+  user 'ssh -p 2222 -i ~/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true' ||
+    { root 'cat /tmp/sshd-pq.log'; fail "login next to the post-quantum key"; }
+  root 'grep -q "Accepted publickey for debian" /tmp/sshd-pq.log && ! grep -qi mldsa /tmp/sshd-pq.log' || { root 'cat /tmp/sshd-pq.log'; fail "sshd's log"; }
+  root 'kill "$(cat /tmp/sshd-pq.pid)"'
+  ok "post-quantum key: authorized for the login only, the next key logs in"
 
   # 2. the module: sudo through the agent (no password), the password without it, nothing else
   # (not sudo -n: it gives up before PAM is asked)

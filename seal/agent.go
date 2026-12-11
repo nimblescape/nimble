@@ -212,6 +212,70 @@ type AgentOptions struct {
 	// Observe, if set, sees each request passed on to the upstream agent (a signature for
 	// an ssh login, sudo on a host) before it goes, with who sent it.
 	Observe func(msg []byte, who string)
+	// Identities, if set, are keys the agent lists in front of the upstream agent's keys
+	// (nimble's post-quantum keys, which Answer signs with). An ssh that doesn't know a
+	// key's type skips it.
+	Identities func() []AgentIdentity
+}
+
+// AgentIdentity is one key of an agent's list: its public key blob and its comment.
+type AgentIdentity struct {
+	Blob    []byte
+	Comment string
+}
+
+const (
+	agentcRequestIdentities = 11 // SSH_AGENTC_REQUEST_IDENTITIES
+	agentIdentitiesAnswer   = 12 // SSH_AGENT_IDENTITIES_ANSWER
+)
+
+// withIdentities puts extra in front of the keys of an identities answer from the upstream
+// agent, leaving out the ones it lists already. Without an upstream answer (failure) the
+// extra keys are the whole list. An answer it can't read goes on unchanged.
+func withIdentities(answer []byte, extra []AgentIdentity) []byte {
+	if len(extra) == 0 {
+		return answer
+	}
+	var listed []AgentIdentity
+	switch {
+	case len(answer) > 0 && answer[0] == agentIdentitiesAnswer:
+		rd := &reader{b: answer[1:]}
+		n := rd.uint32()
+		for i := uint32(0); i < n && rd.err == nil; i++ {
+			blob, comment := rd.string(), rd.string()
+			listed = append(listed, AgentIdentity{Blob: blob, Comment: string(comment)})
+		}
+		if rd.err != nil || len(rd.b) != 0 {
+			return answer
+		}
+	case len(answer) == 1 && answer[0] == agentFailure:
+	default:
+		return answer
+	}
+	var all []AgentIdentity
+	for _, e := range extra {
+		dup := false
+		for _, l := range append(all, listed...) {
+			dup = dup || bytes.Equal(l.Blob, e.Blob)
+		}
+		if !dup {
+			all = append(all, e)
+		}
+	}
+	all = append(all, listed...)
+	var b bytes.Buffer
+	b.WriteByte(agentIdentitiesAnswer)
+	var n [4]byte
+	binary.BigEndian.PutUint32(n[:], uint32(len(all)))
+	b.Write(n[:])
+	for _, k := range all {
+		putString(&b, k.Blob)
+		putString(&b, []byte(k.Comment))
+	}
+	if b.Len() > agentMaxMessage {
+		return answer
+	}
+	return b.Bytes()
 }
 
 // LocalKEK runs the key agreement for a stanza with a key of this machine (Touch ID or a
@@ -300,6 +364,9 @@ func ServeAgent(client net.Conn, opt AgentOptions) error {
 			}
 			if answer == nil {
 				answer = []byte{agentFailure}
+			}
+			if msg[0] == agentcRequestIdentities && opt.Identities != nil {
+				answer = withIdentities(answer, opt.Identities())
 			}
 		}
 		if err := writeMessage(client, answer); err != nil {
