@@ -5,8 +5,9 @@
 # simulated YubiKey of the test as its card. It shows that nimble and pcscd of the release
 # agree on a protocol (4.4, or 4.5 or 4.6 when pcscd names it), that APDUs, chains,
 # transactions, the change of the PIV PIN and PUK and the reset at the end pass through
-# it, and that the post-quantum ssh key of a YubiKey (ssh-mldsa87-p384: P-384 in PIV slot
-# 9a, ML-DSA-87 sealed with ML-KEM-1024 + P-384 of slot 9d) is made and signs through it.
+# it, and that the post-quantum ssh keys of a YubiKey are made and sign through it:
+# ssh-mldsa87-p384 (P-384 in PIV slot 9a, ML-DSA-87 sealed with ML-KEM-1024 + P-384 of slot
+# 9d) and ssh-mldsa44-ed25519 (ML-DSA-44 + Ed25519, sealed for the same ML-KEM-1024 + P-384).
 #
 #   test/pcscd.sh [image…]      default: debian:12 ubuntu:24.04 (test/images.sh lists them all)
 #   PLATFORM=linux/amd64 test/pcscd.sh debian:13      another CPU (emulated)
