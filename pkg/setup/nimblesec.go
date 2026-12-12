@@ -55,11 +55,12 @@ func nimblesecInstall(*config.Pins) error {
 		nimblesecCompletion()
 	}
 	farmSync(nimblesecFarm(), false)
+	writeAliases()
 	return nil
 }
 
 // nimblesecUpdate takes the newest commit of main and builds again when it changed, and
-// brings the farm's clone to its newest commit.
+// brings the farm's clone to its newest commit. Then the aliases follow the terminal hosts.
 func nimblesecUpdate(*config.Pins) error {
 	farmSync(nimblesecFarm(), true)
 	before := nimblesecHead()
@@ -70,9 +71,14 @@ func nimblesecUpdate(*config.Pins) error {
 		if nimblesecCompletionMissing() {
 			nimblesecCompletion()
 		}
+		writeAliases()
 		return nil
 	}
-	return nimblesecBuild()
+	if err := nimblesecBuild(); err != nil {
+		return err
+	}
+	writeAliases()
+	return nil
 }
 
 func nimblesecRemove() error {
@@ -87,7 +93,48 @@ func nimblesecRemove() error {
 	if err := os.RemoveAll(nimblesecFarmSrc()); err != nil {
 		return err
 	}
-	return os.RemoveAll(nimblesecSrc())
+	if err := os.RemoveAll(nimblesecSrc()); err != nil {
+		return err
+	}
+	writeAliases() // the aliases of the terminal hosts go
+	return nil
+}
+
+// TerminalHosts returns the hosts of the farm's nimbleSEC terminal, as nimblesec lists them
+// (nimblesec terminal hosts reads terminal.yaml of the farm). The farm is NIMBLESEC_FARM,
+// or else the farm's clone. Without nimblesec or a farm there are none. A failure of
+// nimblesec is a warning, and there are none either.
+func TerminalHosts() []string {
+	if !nimblesecInstalled() {
+		return nil
+	}
+	farm := os.Getenv("NIMBLESEC_FARM")
+	if farm == "" {
+		if farm = nimblesecFarmSrc(); !nimble.Exists(farm) {
+			return nil
+		}
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command(nimblesecBin(), "terminal", "hosts", "--farm", farm)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		why := strings.TrimSpace(stderr.String())
+		if why == "" {
+			why = err.Error()
+		}
+		cli.Warn("nimblesec: no aliases for the terminal hosts (" + strings.SplitN(why, "\n", 2)[0] + ")")
+		return nil
+	}
+	return strings.Fields(string(out))
+}
+
+// writeAliases writes the alias file again after a change of nimblesec or of the farm, so
+// that the aliases of the terminal hosts follow. A failure is a warning.
+func writeAliases() {
+	if err := WriteAliases(); err != nil {
+		cli.Warn("aliases: " + err.Error())
+	}
 }
 
 // nimblesecFarm is nimblesecFarm of nimble.yaml ("" when it names none).
