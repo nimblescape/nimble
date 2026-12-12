@@ -1,20 +1,16 @@
 name: Distros
 
 # Every week: finds the Debian and Ubuntu releases nimble supports (test/images.sh) — every
-# Debian from 13 on, every supported Ubuntu from 24.04 on, a new release (Debian 14,
+# Debian from 12 on, every supported Ubuntu from 24.04 on, a new release (Debian 14,
 # Ubuntu 26.10 …) from the week its image appears — and runs the host test, the workstation
 # test and the pcscd test (nimble's own pcscd client against the pcscd of the release) on
 # each, on amd64 and arm64, with the image freshly pulled (point releases come with it).
 # The releases in development (debian:testing, ubuntu:devel) run too, as an early
-# warning: their failures don't fail the run. It also watches what nimble's cryptography
-# depends on, and each change fails its job with the recommended action:
+# warning: their failures don't fail the run. These tests check nimble's own code.
 #
-#   - test/openssh.sh <image>: the post-quantum key exchanges and key types that the OpenSSH
-#     of each release accepts by default (nimble follows stock OpenSSH);
-#   - test/enclave.sh: the key types of the Secure Enclave of Apple devices (nimble seals
-#     with ML-KEM-1024 + P-256 there only until the Secure Enclave has a stronger curve);
-#   - test/yubikey.sh: the post-quantum state of the YubiKey (Yubico's libraries, the beta);
-#   - test/bernstein.sh: new writing of D. J. Bernstein on these topics.
+# What nimble's cryptography depends on outside (the OpenSSH of the distributions, the
+# Secure Enclave, the YubiKey, D. J. Bernstein's writing and the other sources) is watched
+# centrally in nimblescape/security-watch, which opens an issue for each change.
 #
 # Any failure opens an issue, or comments on the open one.
 
@@ -31,7 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.images.outputs.matrix }}
-      images: ${{ steps.images.outputs.images }}
     steps:
       - uses: actions/checkout@v5
       - id: images
@@ -42,7 +37,6 @@ jobs:
             | ({amd64: "ubuntu-latest", arm64: "ubuntu-24.04-arm"} | to_entries[]) as $a
             | $i + {test: $test, arch: $a.key, runner: $a.value}]}' <<<"$images")
           echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
-          echo "images=$(jq -c '.include' <<<"$images")" >>"$GITHUB_OUTPUT"
           {
             echo "### Releases under test"
             echo
@@ -65,81 +59,14 @@ jobs:
           cache: false
       - run: test/${{ matrix.test }}.sh "${{ matrix.image }}"
 
-  openssh:
-    needs: discover
-    name: OpenSSH post-quantum defaults ${{ matrix.image }}${{ matrix.next && ' (in development)' || '' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.next }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.discover.outputs.images) }}
-    steps:
-      - uses: actions/checkout@v5
-      - run: test/openssh.sh "${{ matrix.image }}"
-        env:
-          NIMBLE_REPORT: report.md
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: report-openssh-${{ strategy.job-index }}
-          path: report.md
-
-  enclave:
-    name: Secure Enclave key types (Apple CryptoKit)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: test/enclave.sh
-        env:
-          NIMBLE_REPORT: report.md
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: report-enclave
-          path: report.md
-
-  yubikey:
-    name: YubiKey post-quantum state (Yubico)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: test/yubikey.sh
-        env:
-          NIMBLE_REPORT: report.md
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: report-yubikey
-          path: report.md
-
-  bernstein:
-    name: New writing of D. J. Bernstein
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: test/bernstein.sh
-        env:
-          NIMBLE_REPORT: report.md
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: report-bernstein
-          path: report.md
-
   report:
-    needs: [test, openssh, enclave, yubikey, bernstein]
+    needs: [test]
     if: always()
     runs-on: ubuntu-latest
     permissions:
       actions: read
       issues: write
     steps:
-      - uses: actions/download-artifact@v4
-        continue-on-error: true # no watch job failed: nothing to download
-        with:
-          pattern: report-*
-          path: reports
       - name: Open or update the issue for failures
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,11 +77,9 @@ jobs:
           failed=$(gh run view "$GITHUB_RUN_ID" --json jobs -q '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.url))"')
           if [ -z "$failed" ]; then echo "every release passed"; exit 0; fi
           title="Distros: the weekly check failed"
-          changes=$(cat reports/*/report.md 2>/dev/null || true)
-          [ -z "$changes" ] || changes=$(printf '\n\nWhat changed, with the recommended action:\n\n%s' "$changes")
           # shellcheck disable=SC2016 # the backticks are Markdown
-          body=$(printf 'The [weekly check](%s/%s/actions/runs/%s) failed on:\n\n%s%s\n\nA release marked "in development" is an early warning; the others are supported releases. A failure of a watch job (OpenSSH, Secure Enclave, YubiKey, Bernstein) means that something changed: the list above and its log name the change and the recommended action.\nRun it again: Actions → Distros → Run workflow. Locally: `test/host.sh <image>`, `test/workstation.sh <image>`, `test/openssh.sh <image>`, `test/enclave.sh`, `test/yubikey.sh`, `test/bernstein.sh`.' \
-            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$failed" "$changes")
+          body=$(printf 'The [weekly check](%s/%s/actions/runs/%s) failed on:\n\n%s\n\nA release marked "in development" is an early warning; the others are supported releases.\nRun it again: Actions → Distros → Run workflow. Locally: `test/host.sh <image>`, `test/workstation.sh <image>`, `test/pcscd.sh <image>`.' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$failed")
           issue=$(gh issue list --state open --search "\"$title\" in:title" --json number -q '.[0].number // empty')
           if [ -n "$issue" ]; then
             gh issue edit "$issue" --add-assignee "$NOTIFY"

@@ -607,7 +607,7 @@ func NopasswdRule(line string) bool {
 // The exact algorithm lists of nimble's sshd, in the order of preference. A name stays only
 // where the host's OpenSSH knows it (ssh -Q), so the same lists hold on every release nimble
 // supports. Nothing else comes in: a new algorithm of a new OpenSSH needs a change here, and
-// the weekly watch (test/openssh.sh) names it with the recommended action.
+// the central security watch (nimblescape/security-watch) names it with the recommended action.
 var (
 	// SSHDKex are the key exchanges: each a hybrid of a post-quantum KEM and X25519, at the
 	// strength stock OpenSSH has (no OpenSSH has ML-KEM-1024 + P-384).
