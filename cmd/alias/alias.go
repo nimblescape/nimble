@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,8 +31,9 @@ func NewCmdAlias() *cobra.Command {
 			personal/aliases.yaml, folders under your home as ~/…, so nimble push takes them
 			to your other workstations.
 
-			Every host in the ssh config has an alias too: grizzly alone runs ssh grizzly
-			(nimble alias list shows them).
+			Every host in the ssh config has an alias too: swan alone runs ssh swan. A host
+			of the farm's nimbleSEC terminal has the alias of the terminal instead: grizzly
+			alone runs nimblesec grizzly (nimble alias list shows them all).
 		`),
 		Example: heredoc.Doc(`
 			cd ~/workspace/classrooms/2026-1aWI-SWP && nimble alias add 1a1
@@ -72,19 +74,31 @@ func newList() *cobra.Command {
 				}
 				fmt.Printf("  %-*s  %s%s\n", w, n, m[n], note)
 			}
-			var hosts []string
-			for _, l := range strings.Split(nimble.ReadTrim(nimble.CacheDir("ssh_config")), "\n") {
-				if h, ok := strings.CutPrefix(l, "Host "); ok && !strings.ContainsAny(h, "*?! ") {
-					if _, dir := m[h]; dir {
-						h += " (a directory alias)"
-					} else if p, err := exec.LookPath(h); err == nil {
-						h += " (taken: " + p + ")"
-					}
-					hosts = append(hosts, h)
+			note := func(h string) string {
+				if _, dir := m[h]; dir {
+					return h + " (a directory alias)"
+				} else if p, err := exec.LookPath(h); err == nil {
+					return h + " (taken: " + p + ")"
+				}
+				return h
+			}
+			terminal := setup.TerminalHosts()
+			var hosts, shown []string
+			for _, h := range setup.SSHHosts(nimble.ReadTrim(nimble.CacheDir("ssh_config"))) {
+				if !slices.Contains(terminal, h) {
+					hosts = append(hosts, note(h))
+				}
+			}
+			for _, h := range terminal {
+				if setup.HostAliasName(h) {
+					shown = append(shown, note(h))
 				}
 			}
 			if len(hosts) > 0 {
 				fmt.Println("\n  hosts (<host> alone runs ssh <host>): " + strings.Join(hosts, ", "))
+			}
+			if len(shown) > 0 {
+				fmt.Println("\n  terminal hosts (<host> alone runs nimblesec <host>): " + strings.Join(shown, ", "))
 			}
 			return nil
 		},

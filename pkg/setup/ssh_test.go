@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -89,7 +90,7 @@ func TestHostSSHConfig(t *testing.T) {
 func TestAliasesScript(t *testing.T) {
 	gen := "IgnoreUnknown UseKeychain\n\nHost grizzly\n  HostName 10.0.20.5\n  ProxyJump swan\n\nHost swan\n  HostName s\n\n" +
 		"Host own\n  HostName o\n\nHost true\n  HostName t\n\nHost *\n  ControlMaster auto\n"
-	got := aliasesScript(map[string]string{"1a1": "~/work/1a", "swan": "~/s", "abs": "/tmp/a b"}, gen)
+	got := aliasesScript(map[string]string{"1a1": "~/work/1a", "swan": "~/s", "abs": "/tmp/a b"}, gen, nil)
 	for _, w := range []string{"alias grizzly='ssh grizzly'", `alias 1a1='cd "$HOME/work/1a"'`, `alias abs='cd "/tmp/a b"'`, "nimble() {"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("missing %q in\n%s", w, got)
@@ -145,5 +146,71 @@ func TestAliasesScript(t *testing.T) {
 		if !strings.Contains(string(out), "none") {
 			t.Errorf("%s, turned off: %s", sh, out)
 		}
+	}
+}
+
+// A host of the nimbleSEC terminal gets the alias of the terminal in place of its ssh alias;
+// the other hosts keep theirs. A name that is no alias name gets none.
+func TestTerminalAliases(t *testing.T) {
+	gen := "Host grizzly\n  ProxyJump swan\n\nHost swan\n  HostName s\n"
+	got := aliasesScript(nil, gen, []string{"grizzly", "bad name", "x'y"})
+	for _, w := range []string{"alias grizzly='nimblesec grizzly'", "alias swan='ssh swan'", "NIMBLE_NO_TERMINAL_ALIASES"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in\n%s", w, got)
+		}
+	}
+	for _, w := range []string{"alias grizzly='ssh grizzly'", "bad name", "x'y"} {
+		if strings.Contains(got, w) {
+			t.Errorf("%q in\n%s", w, got)
+		}
+	}
+	file := filepath.Join(t.TempDir(), AliasesFile)
+	if err := os.WriteFile(file, []byte(got), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	shells := map[string][]string{"bash": {"--norc", "--noprofile", "-i", "-c"}, "zsh": {"-f", "-i", "-c"}}
+	for sh, args := range shells {
+		if _, err := exec.LookPath(sh); err != nil {
+			continue
+		}
+		out, _ := exec.Command(sh, append(args, `. "`+file+`"; alias grizzly; alias swan`)...).Output()
+		if s := string(out); !strings.Contains(s, "nimblesec grizzly") || !strings.Contains(s, "ssh swan") {
+			t.Errorf("%s: %s", sh, s)
+		}
+		out, _ = exec.Command(sh, append(args, `NIMBLE_NO_TERMINAL_ALIASES=1; . "`+file+`"; alias grizzly || echo none`)...).Output()
+		if !strings.Contains(string(out), "none") {
+			t.Errorf("%s, turned off: %s", sh, out)
+		}
+	}
+}
+
+// TerminalHosts asks nimblesec for the hosts of the farm's terminal, with the farm of
+// NIMBLESEC_FARM or else the farm's clone; without nimblesec or a farm there are none.
+func TestTerminalHosts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NIMBLE_HOME", filepath.Join(home, ".nimble"))
+	t.Setenv("NIMBLESEC_FARM", "")
+	if h := TerminalHosts(); h != nil {
+		t.Errorf("no nimblesec: %q", h)
+	}
+	os.MkdirAll(filepath.Dir(nimblesecBin()), 0o755)
+	// the stand-in prints the farm it was given as a host, to show which farm it got
+	os.WriteFile(nimblesecBin(), []byte("#!/bin/sh\n[ \"$1 $2 $3\" = \"terminal hosts --farm\" ] || exit 2\necho grizzly\nbasename \"$4\"\n"), 0o755)
+	if h := TerminalHosts(); h != nil {
+		t.Errorf("no farm: %q", h)
+	}
+	os.MkdirAll(nimblesecFarmSrc(), 0o755)
+	if h := TerminalHosts(); !slices.Equal(h, []string{"grizzly", FarmFolder}) {
+		t.Errorf("the farm's clone: %q", h)
+	}
+	t.Setenv("NIMBLESEC_FARM", filepath.Join(home, "own-farm"))
+	if h := TerminalHosts(); !slices.Equal(h, []string{"grizzly", "own-farm"}) {
+		t.Errorf("NIMBLESEC_FARM: %q", h)
+	}
+	os.WriteFile(nimblesecBin(), []byte("#!/bin/sh\necho 'unknown command' >&2\nexit 1\n"), 0o755)
+	if h := TerminalHosts(); h != nil {
+		t.Errorf("a failing nimblesec: %q", h)
 	}
 }
