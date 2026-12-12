@@ -16,29 +16,26 @@ func TestAddChoices(t *testing.T) {
 	}
 	has := []string{"gh", "starship"} // the host file's tools
 
-	labels, checked, names := addChoices(catalog, has)
-	if len(labels) != 4 || len(checked) != 2 {
-		t.Fatalf("labels %q checked %q", labels, checked)
+	names, descs, checked := addChoices(catalog, has)
+	if strings.Join(names, ",") != "starship,gh,docker,iterm2" || strings.Join(checked, ",") != "starship,gh" { // catalog order
+		t.Fatalf("names %q checked %q", names, checked)
 	}
-	if checked[0] != "starship  the prompt" { // the short label, not the long Desc; catalog order
-		t.Errorf("checked[0] %q", checked[0])
-	}
-	if checked[1] != "gh        GitHub CLI" || labels[2] != "docker    Docker" {
-		t.Errorf("labels %q", labels)
+	if descs[0] != "the prompt" || descs[1] != "GitHub CLI" { // the short label, not the long Desc
+		t.Errorf("descs %q", descs)
 	}
 
 	// docker newly checked, gh unchecked: docker is added, gh removed
-	add, drop := picked(catalog, []string{checked[0], labels[2]}, names, has)
+	add, drop := picked(catalog, []string{"starship", "docker"}, has)
 	if strings.Join(add, ",") != "docker" || strings.Join(drop, ",") != "gh" {
 		t.Errorf("add %v drop %v", add, drop)
 	}
 	// everything unchecked: everything the host file has is removed
-	add, drop = picked(catalog, nil, names, has)
+	add, drop = picked(catalog, nil, has)
 	if len(add) != 0 || strings.Join(drop, ",") != "starship,gh" {
 		t.Errorf("add %v drop %v", add, drop)
 	}
 	// nothing touched: nothing changes
-	add, drop = picked(catalog, checked, names, has)
+	add, drop = picked(catalog, checked, has)
 	if len(add)+len(drop) != 0 {
 		t.Errorf("add %v drop %v", add, drop)
 	}
