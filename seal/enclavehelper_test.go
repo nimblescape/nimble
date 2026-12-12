@@ -8,13 +8,15 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 )
 
 // The test binary plays the enclave helper when fakeHelperEnv is set: the same requests and
-// answers as helper/main.swift, with software keys and no seal. The real helper runs only on
+// answers as helper/main.swift, with software keys and no seal: sealedP384 holds the P-384
+// scalar in clear, padded to the size of a real seal. The real helper runs only on
 // a Mac with a Secure Enclave (nimble key pq-check).
 const fakeHelperEnv = "NIMBLE_FAKE_ENCLAVE_HELPER"
 
@@ -36,6 +38,7 @@ func fakeHelper(mode string) {
 		Op                      string
 		Reason                  string
 		MLDSAKey, SealedP384    []byte
+		SealerKemKey            []byte
 		MLDSAPublic, P384Public []byte
 		Message, Context        *[]byte // nil when missing or null, as the helper reads them
 	}
@@ -48,17 +51,18 @@ func fakeHelper(mode string) {
 		ec, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		d, _ := ec.Bytes()
 		q, _ := ec.PublicKey.Bytes()
+		sealed := append(d, make([]byte, SealedP384Size-len(d))...)
 		answer(map[string][]byte{"mldsaKey": pq.Bytes(), "mldsaPublic": pq.PublicKey().Bytes(),
-			"sealerKey": []byte("fake"), "sealedP384": d, "p384Public": q}, 0)
+			"sealerKey": []byte("fake"), "sealerKemKey": []byte("fake"), "sealedP384": sealed, "p384Public": q}, 0)
 	case "sign", "sign-unseal":
-		if req.Reason == "" || req.Message == nil || req.Context == nil {
+		if req.Reason == "" || req.Message == nil || req.Context == nil || len(req.SealerKemKey) == 0 {
 			fail("malformed " + req.Op + " request")
 		}
 		pq, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), req.MLDSAKey)
 		if err != nil {
 			fail(err.Error())
 		}
-		scalar := req.SealedP384
+		scalar := req.SealedP384[:48]
 		if mode == "wrong-p384" {
 			other, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 			scalar, _ = other.Bytes()
@@ -181,6 +185,26 @@ func TestHelperError(t *testing.T) {
 	}
 	if _, err := h.Sign(k, []byte("data"), ""); err == nil || !strings.Contains(err.Error(), "the enclave helper: malformed sign request") {
 		t.Fatalf("an empty reason: %v", err)
+	}
+}
+
+// A key of an older nimble, whose P-384 key is sealed for P-256 alone, goes to no helper.
+func TestHelperOldKey(t *testing.T) {
+	h := fakeHelperFor(t, "ok")
+	k, err := h.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Check(); err != nil {
+		t.Fatalf("a new key: %v", err)
+	}
+	old := k
+	old.SealerKEMKey, old.SealedP384 = nil, make([]byte, 65+12+48+16)
+	if _, err := h.Sign(old, []byte("data"), "reason"); !errors.Is(err, ErrOldHelperKey) {
+		t.Fatalf("Sign with an old key: %v", err)
+	}
+	if _, _, err := h.SignUnseal(old, []byte("data"), nil, "reason"); !errors.Is(err, ErrOldHelperKey) {
+		t.Fatalf("SignUnseal with an old key: %v", err)
 	}
 }
 

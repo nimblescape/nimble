@@ -16,7 +16,7 @@ import (
 )
 
 // The sealing key of a Mac is an EnclaveSealKey: ML-KEM-1024 in its Secure Enclave and a
-// P-384 key sealed for a P-256 key of the Secure Enclave, made and used by the enclave
+// P-384 key sealed with ML-KEM-1024 + ECC in the Secure Enclave, made and used by the enclave
 // helper. Its file stays on the Mac: LocalKeysDir()/<hex ID>.enclave, mode 600.
 
 // HelperFolder, if set, is the folder that holds the compiled enclave helper (see
@@ -142,6 +142,9 @@ func loadEnclaveKey(path string) (EnclaveSealKey, error) {
 		return EnclaveSealKey{}, fmt.Errorf("%s: the file name is not the key's ID", path)
 	}
 	if _, err := sealKEM.NewPublicKey(k.Public()); err != nil {
+		return EnclaveSealKey{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := checkSealed(k.SealerKEMKey, k.SealedP384); err != nil {
 		return EnclaveSealKey{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return k, nil

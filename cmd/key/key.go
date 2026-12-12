@@ -461,6 +461,10 @@ func postQuantumKey(label, machine string) bool {
 			nimble.Warn("post-quantum key: " + err.Error())
 			return false
 		}
+	case errors.Is(err, seal.ErrOldHelperKey):
+		nimble.Warn("post-quantum key: " + err.Error() + ": rm " + nimble.Tilde(keys.PQPath(label)) + ".enclave " +
+			nimble.Tilde(keys.PQPath(label)) + ".pub, then nimble key enclave")
+		return false
 	case !errors.Is(err, os.ErrNotExist):
 		nimble.Warn("post-quantum key: " + err.Error() + " — left as it is")
 		return false
@@ -474,7 +478,7 @@ func postQuantumKey(label, machine string) bool {
 			nimble.Warn("no post-quantum key: the enclave helper didn't build (xcode-select --install): " + err.Error())
 			return false
 		}
-		nimble.Step("create the post-quantum key " + nimble.Tilde(keys.PQPath(label)) + " (" + seal.CompositeType + ": ML-DSA-87 in the Secure Enclave, P-384 sealed for it)")
+		nimble.Step("create the post-quantum key " + nimble.Tilde(keys.PQPath(label)) + " (" + seal.CompositeType + ": ML-DSA-87 in the Secure Enclave, P-384 sealed there with ML-KEM-1024 + ECC)")
 		k, err := h.Create()
 		if err == nil {
 			err = keys.SavePQ(label, k, machine)

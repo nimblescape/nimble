@@ -93,6 +93,9 @@ func LoadPQ(label string) (LocalPQ, error) {
 	if _, err := seal.ParseCompositeKey(k.Public().Blob()); err != nil {
 		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(PQPath(label)+".enclave"), err)
 	}
+	if err := k.Check(); err != nil {
+		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(PQPath(label)+".enclave"), err)
+	}
 	return LocalPQ{Label: label, Key: k}, nil
 }
 
