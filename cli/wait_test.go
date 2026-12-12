@@ -1,14 +1,30 @@
-package nimble
+package cli
 
 import (
 	"bytes"
 	"errors"
+	"io"
+	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// shell returns a step that runs script under sh with the output of a command under a Wait
+// (Stdout and Stderr), and with stdout discarded when quiet, as a command runner does.
+func shell(script string, quiet bool) func() error {
+	return func() error {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, Stdout(), Stderr()
+		if quiet {
+			cmd.Stdout = io.Discard
+		}
+		return Exec(cmd)
+	}
+}
 
 // syncBuffer is the spinner's output in tests (it draws from its own goroutine).
 type syncBuffer struct {
@@ -78,7 +94,7 @@ func TestWait(t *testing.T) {
 
 	t.Run("a command's output stops the spinner first", func(t *testing.T) {
 		out := spinTo(t)
-		_ = Wait("install", Cmd{Name: "sh", Args: []string{"-c", "echo from the command >&2"}}.Do)
+		_ = Wait("install", shell("echo from the command >&2", false))
 		if !strings.Contains(out.String(), "--- install\n") {
 			t.Errorf("%q", out.String())
 		}
@@ -86,7 +102,7 @@ func TestWait(t *testing.T) {
 
 	t.Run("a quiet command keeps the spinner", func(t *testing.T) {
 		out := spinTo(t)
-		_ = Wait("install", Cmd{Name: "sh", Args: []string{"-c", "echo discarded"}, Quiet: true}.Do)
+		_ = Wait("install", shell("echo discarded", true))
 		if !strings.Contains(out.String(), "✓ install") {
 			t.Errorf("%q", out.String())
 		}
@@ -95,7 +111,7 @@ func TestWait(t *testing.T) {
 	t.Run("a background child holding the output (an ssh master) doesn't hold up the step", func(t *testing.T) {
 		spinTo(t)
 		start := time.Now()
-		err := Wait("send nimble", Cmd{Name: "sh", Args: []string{"-c", "sleep 4 & echo started"}}.Do)
+		err := Wait("send nimble", shell("sleep 4 & echo started", false))
 		if err != nil {
 			t.Fatal(err)
 		}

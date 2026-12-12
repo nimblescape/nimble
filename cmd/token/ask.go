@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -28,7 +29,7 @@ func decline(question string) {
 }
 
 // confirm is nimble.Confirm; tests answer for it.
-var confirm = nimble.Confirm
+var confirm = cli.Confirm
 
 // ask puts a question and keeps the answer: a no for the next apply, a yes takes an earlier
 // no back. Escape answers nothing.
@@ -38,6 +39,6 @@ func ask(question, text string, def bool) bool {
 		return true
 	}
 	decline(question)
-	nimble.Step("not asked again — nimble token setup does it later")
+	cli.Step("not asked again — nimble token setup does it later")
 	return false
 }

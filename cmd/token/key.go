@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
@@ -68,7 +69,7 @@ func newKey() *cobra.Command {
 			if err := nimble.Editable(); err != nil {
 				return err
 			}
-			name, err := nimble.Arg(args, 0, "YubiKey name", nil)
+			name, err := cli.Arg(args, 0, "YubiKey name", nil)
 			if err != nil {
 				return err
 			}
@@ -90,21 +91,21 @@ func newKeyList() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			nimble.Header("Sealing keys — tokens are sealed for these (keys/seal/)")
+			cli.Header("Sealing keys — tokens are sealed for these (keys/seal/)")
 			if len(rs) == 0 {
-				nimble.Step("none yet: nimble token key enclave (a Mac), nimble token key yubikey <name>")
+				cli.Step("none yet: nimble token key enclave (a Mac), nimble token key yubikey <name>")
 			}
 			for _, r := range rs {
 				mark := ""
 				if seal.HasEnclaveKey(r) {
-					mark = nimble.Green("  ← this Mac")
+					mark = cli.Green("  ← this Mac")
 				}
 				fmt.Printf("  %-36s %s%s\n", r.Name, r.Kind, mark)
 			}
 			if local := seal.EnclaveKeys(); len(local) > 0 {
-				nimble.Header("This Mac's sealing keys (Secure Enclave, " + nimble.Tilde(seal.LocalKeysDir()) + ")")
+				cli.Header("This Mac's sealing keys (Secure Enclave, " + nimble.Tilde(seal.LocalKeysDir()) + ")")
 				for _, k := range local {
-					name := nimble.Red("not registered")
+					name := cli.Red("not registered")
 					for _, r := range rs {
 						if seal.HasEnclaveKey(r) && bytes.Equal(r.Handle, k.ID) {
 							name = r.Name
@@ -128,7 +129,7 @@ func enclaveKey() error {
 	}
 	for _, r := range have { // registered already, and here
 		if seal.HasEnclaveKey(r) {
-			nimble.Step("this Mac's sealing key is registered as " + r.Name)
+			cli.Step("this Mac's sealing key is registered as " + r.Name)
 			return nil
 		}
 	}
@@ -139,12 +140,12 @@ func enclaveKey() error {
 	if nimble.Exists(path) {
 		return fmt.Errorf("keys/seal/%s.yaml is another Mac's key or a lost one — nimble token key remove %s first", name, name)
 	}
-	nimble.Step("create the sealing key in the Secure Enclave (ML-KEM-1024, P-384 sealed by it, Touch ID for every use)")
+	cli.Step("create the sealing key in the Secure Enclave (ML-KEM-1024, P-384 sealed by it, Touch ID for every use)")
 	r, err := seal.NewEnclaveKey(name)
 	if err != nil {
 		return err
 	}
-	nimble.Step("test the key: open one test seal (Touch ID)")
+	cli.Step("test the key: open one test seal (Touch ID)")
 	if err := seal.Probe(r); err != nil {
 		return fmt.Errorf("the new sealing key failed its test: %w", err)
 	}
@@ -154,12 +155,12 @@ func enclaveKey() error {
 	if err := os.WriteFile(path, r.Marshal(), 0o644); err != nil {
 		return err
 	}
-	nimble.Say("registered " + name + " → " + nimble.Tilde(path))
+	cli.Say("registered " + name + " → " + nimble.Tilde(path))
 	if err := nimble.Record("keys: add seal/"+name, "keys"); err != nil {
 		return err
 	}
 	if ts, _ := seal.List(); len(ts) > 0 {
-		nimble.Step("seal the tokens for this Mac too: nimble token reseal (where a key opens them)")
+		cli.Step("seal the tokens for this Mac too: nimble token reseal (where a key opens them)")
 	}
 	return nil
 }
@@ -189,15 +190,15 @@ func yubikeyKey(name string) error {
 		return err
 	}
 	for len(devs) != 1 {
-		if !nimble.Interactive() {
+		if !cli.Interactive() {
 			return fmt.Errorf("%d FIDO2 devices are plugged in — plug in only the YubiKey %s", len(devs), name)
 		}
-		nimble.Pause(fmt.Sprintf("%d FIDO2 devices are plugged in — plug in only the YubiKey '%s'", len(devs), name))
+		cli.Pause(fmt.Sprintf("%d FIDO2 devices are plugged in — plug in only the YubiKey '%s'", len(devs), name))
 		if devs, err = seal.FIDO2Devices(); err != nil {
 			return err
 		}
 	}
-	nimble.Step("create the sealing credential: enter the YubiKey's PIN and touch it, then once more for the test")
+	cli.Step("create the sealing credential: enter the YubiKey's PIN and touch it, then once more for the test")
 	r, err := seal.NewFIDO2("yubikey/"+name, devs[0])
 	if err != nil {
 		return err
@@ -208,12 +209,12 @@ func yubikeyKey(name string) error {
 	if err := os.WriteFile(path, r.Marshal(), 0o644); err != nil {
 		return err
 	}
-	nimble.Say("registered yubikey/" + name + " → " + nimble.Tilde(path))
+	cli.Say("registered yubikey/" + name + " → " + nimble.Tilde(path))
 	if err := nimble.Record("keys: add seal/yubikey/"+name, "keys"); err != nil {
 		return err
 	}
 	if ts, _ := seal.List(); len(ts) > 0 {
-		nimble.Step("seal the tokens for it too: nimble token reseal")
+		cli.Step("seal the tokens for it too: nimble token reseal")
 	}
 	return nil
 }
@@ -241,7 +242,7 @@ func newKeyCheck() *cobra.Command {
 				devs, _ := seal.FIDO2Devices()
 				fido = len(devs) > 0
 			}
-			r := &nimble.Report{}
+			r := &cli.Report{}
 			tested := 0
 			for _, k := range rs {
 				if len(want) > 0 && !want[k.Name] {
@@ -262,7 +263,7 @@ func newKeyCheck() *cobra.Command {
 				}
 			}
 			if tested == 0 && len(want) == 0 {
-				nimble.Step("no registered sealing key is reachable here — nimble token key list")
+				cli.Step("no registered sealing key is reachable here — nimble token key list")
 			}
 			return r.Done("")
 		},
@@ -293,12 +294,12 @@ func newKeyRemove() *cobra.Command {
 			}
 			rs, err := seal.Recipients()
 			if err == nil && len(rs) == 1 {
-				nimble.Warn("this is the last sealing key: no new token can be sealed until another one is registered")
+				cli.Warn("this is the last sealing key: no new token can be sealed until another one is registered")
 			}
 			if err := os.Remove(path); err != nil {
 				return err
 			}
-			nimble.Say("removed keys/seal/" + name + ".yaml")
+			cli.Say("removed keys/seal/" + name + ".yaml")
 			if err := nimble.Record("keys: remove seal/"+name, "keys"); err != nil {
 				return err
 			}
@@ -307,12 +308,12 @@ func newKeyRemove() *cobra.Command {
 					continue
 				}
 				if old, err := seal.RemoveOldEnclaveKey(r); err != nil {
-					nimble.Warn("the old key file stays: " + err.Error())
+					cli.Warn("the old key file stays: " + err.Error())
 				} else if old != "" {
-					nimble.Say("removed the old key file " + nimble.Tilde(old))
+					cli.Say("removed the old key file " + nimble.Tilde(old))
 				}
 			}
-			nimble.Step("tokens stay sealed for it until nimble token reseal seals them for the remaining keys")
+			cli.Step("tokens stay sealed for it until nimble token reseal seals them for the remaining keys")
 			return nil
 		},
 	}

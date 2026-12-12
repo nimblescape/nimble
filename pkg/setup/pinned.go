@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/releases"
@@ -32,7 +33,7 @@ func goInstall(p *config.Pins) error {
 		}
 	}
 	if t, _ := os.Readlink(goLink()); t != sdk {
-		nimble.Say("go " + p.Go + " → default (~/.local/go → ~/sdk/go" + p.Go + ")")
+		cli.Say("go " + p.Go + " → default (~/.local/go → ~/sdk/go" + p.Go + ")")
 		_ = os.Remove(goLink())
 		if err := os.MkdirAll(filepath.Dir(goLink()), 0o755); err != nil {
 			return err
@@ -56,7 +57,7 @@ func GoVersion() string {
 
 // goSDK unpacks go.dev's release into dir the way golang.org/dl does (with its marker).
 func goSDK(version, dir string) error {
-	return nimble.Wait("go "+version+" (go.dev) → "+nimble.Tilde(dir), func() error {
+	return cli.Wait("go "+version+" (go.dev) → "+nimble.Tilde(dir), func() error {
 		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 			return err
 		}
@@ -86,7 +87,7 @@ func uvInstall(*config.Pins) error {
 	if _, err := os.Stat(filepath.Join(localBin(), "uv")); err == nil {
 		return nil
 	}
-	return nimble.Wait("uv (uv's installer) → ~/.local/bin", func() error {
+	return cli.Wait("uv (uv's installer) → ~/.local/bin", func() error {
 		return runInstaller("https://astral.sh/uv/install.sh", []string{"UV_NO_MODIFY_PATH=1"}, "sh")
 	})
 }
@@ -117,7 +118,7 @@ func nvmInstall(dir string) error {
 	if newest == "" {
 		return errors.New("can't find nvm's newest release on GitHub")
 	}
-	return nimble.Wait("nvm "+newest, nimble.Cmd{Name: "git", Args: []string{"-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1",
+	return cli.Wait("nvm "+newest, nimble.Cmd{Name: "git", Args: []string{"-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1",
 		"--branch", "v" + newest, "https://github.com/nvm-sh/nvm.git", dir}}.Do)
 }
 
@@ -130,7 +131,7 @@ func nvmUpdate(dir string) error {
 	if newest == "" || nimble.JSONField(filepath.Join(dir, "package.json"), "version") == newest {
 		return nil
 	}
-	return nimble.Wait("nvm → "+newest, func() error {
+	return cli.Wait("nvm → "+newest, func() error {
 		if err := (nimble.Cmd{Name: "git", Quiet: true, Args: []string{"-C", dir, "fetch", "-q", "--depth", "1", "origin", "tag", "v" + newest}}).Do(); err != nil {
 			return err
 		}
@@ -165,7 +166,7 @@ func starshipUpdate(*config.Pins) error {
 
 func starshipRelease() error {
 	target := map[string]string{"amd64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"}[runtime.GOARCH]
-	return nimble.Wait("starship (newest release) → ~/.local/bin", func() error {
+	return cli.Wait("starship (newest release) → ~/.local/bin", func() error {
 		return installFromTarball("https://github.com/starship/starship/releases/latest/download/starship-"+target+".tar.gz", 0, "starship")
 	})
 }
@@ -182,7 +183,7 @@ func brewUpgrade(pkg string, cask bool) error {
 	if strings.TrimSpace(nimble.Output("brew", "outdated", kind, "--quiet", pkg)) == "" {
 		return nil
 	}
-	return nimble.Wait("brew upgrade "+pkg, nimble.Cmd{Name: "brew", Args: []string{"upgrade", kind, pkg}, Env: []string{"HOMEBREW_NO_ENV_HINTS=1"}}.Do)
+	return cli.Wait("brew upgrade "+pkg, nimble.Cmd{Name: "brew", Args: []string{"upgrade", kind, pkg}, Env: []string{"HOMEBREW_NO_ENV_HINTS=1"}}.Do)
 }
 
 // aptUpgrade upgrades Debian packages that are installed.

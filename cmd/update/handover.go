@@ -1,9 +1,9 @@
 package update
 
 import (
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/keys"
-	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
 )
 
@@ -14,7 +14,7 @@ func KeysSynced(host string) {
 		return
 	}
 	if err := keys.MarkUpdated(host); err != nil {
-		nimble.Warn("key handover: " + err.Error())
+		cli.Warn("key handover: " + err.Error())
 	}
 }
 
@@ -36,23 +36,23 @@ func FinishHandovers() {
 		switch {
 		case len(waiting) == 0 && h.Kind() == "enclave":
 			if len(keys.OldDailies(h.Label())) > 0 {
-				nimble.Step("every host has the renewed key " + h.Name() + ": removing the old one from this Mac")
+				cli.Step("every host has the renewed key " + h.Name() + ": removing the old one from this Mac")
 				if err := keys.DropOldDaily(h.Label()); err != nil {
-					nimble.Warn("the old key stays: " + err.Error() + " — nimble key enclave retire [domain]")
+					cli.Warn("the old key stays: " + err.Error() + " — nimble key enclave retire [domain]")
 					continue
 				}
 				if err := setup.SSHConfig(c); err != nil {
-					nimble.Warn("ssh config: " + err.Error())
+					cli.Warn("ssh config: " + err.Error())
 				}
 			}
 			if err := keys.EndHandover(h.Key); err != nil {
-				nimble.Warn("key handover: " + err.Error())
+				cli.Warn("key handover: " + err.Error())
 			}
-			nimble.Say("handover of " + h.Key + " done")
+			cli.Say("handover of " + h.Key + " done")
 		case len(waiting) == 0:
-			nimble.Say(h.Key + ": " + h.Describe(c))
+			cli.Say(h.Key + ": " + h.Describe(c))
 		case h.Overdue():
-			nimble.Warn(h.Key + ": " + h.Describe(c))
+			cli.Warn(h.Key + ": " + h.Describe(c))
 		}
 	}
 }

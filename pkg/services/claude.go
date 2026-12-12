@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -90,7 +91,7 @@ func Install(repo, admin string) error {
 	}
 	// 1. the service user: locked password, never logs in over SSH
 	if _, err := user.Lookup(svcUser); err != nil {
-		nimble.Say("user " + svcUser + " (locked password, no SSH login)")
+		cli.Say("user " + svcUser + " (locked password, no SSH login)")
 		if err := run("useradd", "--create-home", "--home-dir", svcHome, "--shell", "/bin/bash", "--user-group", svcUser); err != nil {
 			return err
 		}
@@ -114,7 +115,7 @@ func Install(repo, admin string) error {
 
 	// 2. Claude Code, the service user's own (it updates itself)
 	if !nimble.Exists(filepath.Join(svcHome, ".local/bin/claude")) {
-		if err := nimble.Wait("Claude Code for "+svcUser, func() error {
+		if err := cli.Wait("Claude Code for "+svcUser, func() error {
 			f, err := os.CreateTemp("", "nimble-claude-install-*.sh")
 			if err != nil {
 				return err
@@ -143,14 +144,14 @@ func Install(repo, admin string) error {
 			}
 		}
 		if err := settings(admin); err != nil {
-			nimble.Warn("Claude settings: " + err.Error())
+			cli.Warn("Claude settings: " + err.Error())
 		}
 	}
 
 	// 4. logins, asked for once: GitHub (a fine-grained token for the repos it works on), Claude
 	if !svcOK("gh", "auth", "status") {
-		nimble.Step("GitHub login for " + svcUser + ": paste a fine-grained token limited to " + repo + " (and other repos it serves)")
-		token, err := nimble.Secret("Token (not shown):")
+		cli.Step("GitHub login for " + svcUser + ": paste a fine-grained token limited to " + repo + " (and other repos it serves)")
+		token, err := cli.Secret("Token (not shown):")
 		if err != nil {
 			return err
 		}
@@ -165,7 +166,7 @@ func Install(repo, admin string) error {
 		}
 	}
 	if !claudeLoggedIn() {
-		nimble.Step("Claude login for " + svcUser + ": choose claude.ai, open the URL, paste the code")
+		cli.Step("Claude login for " + svcUser + ": choose claude.ai, open the URL, paste the code")
 		if err := asSvc(true, "claude", "auth", "login"); err != nil {
 			return err
 		}
@@ -174,7 +175,7 @@ func Install(repo, admin string) error {
 	// 5. the checkout
 	dir := Checkout(repo)
 	if !nimble.Exists(filepath.Join(dir, ".git")) {
-		if err := nimble.Wait("clone "+repo+" → "+dir, func() error {
+		if err := cli.Wait("clone "+repo+" → "+dir, func() error {
 			if err := asSvc(false, "mkdir", "-p", filepath.Dir(dir)); err != nil {
 				return err
 			}
@@ -199,20 +200,20 @@ func Install(repo, admin string) error {
 	// never doubled; its folder is trusted already
 	adopted := false
 	for _, u := range otherServers("/etc/systemd/system", dir, Unit(repo)) {
-		nimble.Warn(u + " already runs a Claude Code server in " + dir)
-		if !nimble.Interactive() || !nimble.Confirm("Replace "+u+" with nimble's "+Unit(repo)+"?", true) {
+		cli.Warn(u + " already runs a Claude Code server in " + dir)
+		if !cli.Interactive() || !cli.Confirm("Replace "+u+" with nimble's "+Unit(repo)+"?", true) {
 			return fmt.Errorf("%s runs a server in %s — two would conflict; stop it or let nimble replace it", u, dir)
 		}
 		if err := run("systemctl", "disable", "--now", u); err != nil {
 			return err
 		}
-		nimble.Say("stopped and disabled " + u + " (its unit file stays; delete it once nimble's runs)")
+		cli.Say("stopped and disabled " + u + " (its unit file stays; delete it once nimble's runs)")
 		adopted = true
 	}
 
 	// 7. the first run trusts the folder and connects; then the unit takes over
 	if !Installed(repo) && !adopted {
-		nimble.Step("first run: trust the folder, answer y, wait for 'Connected', then press Ctrl+C")
+		cli.Step("first run: trust the folder, answer y, wait for 'Connected', then press Ctrl+C")
 		ctrlC := make(chan os.Signal, 1)
 		signal.Notify(ctrlC, os.Interrupt) // Ctrl+C ends the first run, not nimble
 		_ = asSvc(true, "bash", "-c", "cd '"+dir+"' && claude remote-control --spawn=worktree")
@@ -331,7 +332,7 @@ func Enable(repo string) error {
 	if !Installed(repo) {
 		return errors.New(repo + " isn't installed here — nimble service add claude " + repo)
 	}
-	nimble.Say("enable " + Unit(repo))
+	cli.Say("enable " + Unit(repo))
 	return run("systemctl", "enable", "--now", Unit(repo))
 }
 
@@ -343,7 +344,7 @@ func Disable(repo string) error {
 	if !Installed(repo) {
 		return nil
 	}
-	nimble.Say("disable " + Unit(repo))
+	cli.Say("disable " + Unit(repo))
 	return run("systemctl", "disable", "--now", Unit(repo))
 }
 
@@ -358,7 +359,7 @@ func Remove(repo string, force bool) error {
 			return err
 		}
 		_ = run("systemctl", "daemon-reload")
-		nimble.Say("removed " + Unit(repo))
+		cli.Say("removed " + Unit(repo))
 	}
 	dir := Checkout(repo)
 	if !nimble.Exists(dir) {
@@ -374,12 +375,12 @@ func Remove(repo string, force bool) error {
 	trees, ok3 := git("worktree", "list")
 	clean := ok1 && ok2 && ok3 && status == "" && ahead == "" && len(nimble.Lines(trees)) <= 1
 	if !clean && !force {
-		nimble.Warn(dir + " has uncommitted or unpushed work or session worktrees (or can't be checked) — kept; remove it by hand, or nimble service remove … --force")
+		cli.Warn(dir + " has uncommitted or unpushed work or session worktrees (or can't be checked) — kept; remove it by hand, or nimble service remove … --force")
 		return nil
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	nimble.Say("removed " + dir)
+	cli.Say("removed " + dir)
 	return nil
 }

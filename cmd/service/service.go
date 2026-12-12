@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/update"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -151,7 +152,7 @@ func newSync() *cobra.Command {
 			for _, s := range h.Services {
 				switch {
 				case !services.Installed(s.Repo):
-					nimble.Step(nimble.Yellow("note: " + s.Service + " " + s.Repo + " is not installed here yet — nimble service add " + s.Service + " " + s.Repo + " (it asks for the logins)"))
+					cli.Step(cli.Yellow("note: " + s.Service + " " + s.Repo + " is not installed here yet — nimble service add " + s.Service + " " + s.Repo + " (it asks for the logins)"))
 				case s.State == "enabled" && services.State(s.Repo) != "enabled":
 					if err := services.Enable(s.Repo); err != nil {
 						return err
@@ -178,7 +179,7 @@ func act(h config.Host, verb, svc, repo string) error {
 	}
 	if self, ok := hosts.Self(""); ok && self.Name == h.Name {
 		if setup.Darwin() {
-			nimble.Step("recorded — services run on Debian hosts")
+			cli.Step("recorded — services run on Debian hosts")
 			return nil
 		}
 		exe, err := os.Executable()
@@ -218,12 +219,12 @@ func change(verb, short string, pick func() (config.Host, error),
 			if err != nil {
 				return err
 			}
-			svc, err := nimble.Arg(args, 0, "service", []string{"claude"})
+			svc, err := cli.Arg(args, 0, "service", []string{"claude"})
 			if err != nil {
 				return err
 			}
 			here, _ := currentRepo()
-			repo, err := nimble.ArgOr(args, 1, "repo", here, "from the current folder", nimble.GitHubRepo)
+			repo, err := cli.ArgOr(args, 1, "repo", here, "from the current folder", nimble.GitHubRepo)
 			if err != nil {
 				return err
 			}

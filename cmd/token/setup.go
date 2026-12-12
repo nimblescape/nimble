@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
@@ -74,7 +75,7 @@ func Setup(auto bool) error {
 		return nil
 	}
 	if err := setup.AgentService(false); err != nil {
-		nimble.Warn("nimble agent: " + err.Error())
+		cli.Warn("nimble agent: " + err.Error())
 	}
 	err := sealHere(auto)
 	// the programs and git helpers of the sealed tokens there are now, whatever the answers:
@@ -87,7 +88,7 @@ func sealHere(auto bool) error {
 	if !thisMacSeals() {
 		if rs, _ := seal.Recipients(); len(rs) > 0 {
 			if msg, old := oldKeyHere(rs); old { // not a new key next to it: the old one goes first
-				nimble.Warn(msg)
+				cli.Warn(msg)
 				return nil
 			}
 		}
@@ -95,11 +96,11 @@ func sealHere(auto bool) error {
 			return nil
 		}
 		if err := seal.EnclaveSupported(); err != nil {
-			nimble.Step("sealed tokens on this Mac: " + err.Error())
+			cli.Step("sealed tokens on this Mac: " + err.Error())
 			return nil
 		}
-		if !nimble.Interactive() {
-			nimble.Step("this Mac has no sealing key yet: nimble token setup (on a terminal, Touch ID)")
+		if !cli.Interactive() {
+			cli.Step("this Mac has no sealing key yet: nimble token setup (on a terminal, Touch ID)")
 			return nil
 		}
 		if !ask(askSealingKey, "Create this Mac's sealing key in its Secure Enclave (Touch ID), for sealed tokens?", true) {
@@ -152,8 +153,8 @@ func importGh(auto bool) error {
 		return nil // gh isn't logged in
 	}
 	defer clearBytes(secret)
-	if !nimble.Interactive() {
-		nimble.Step("gh's login isn't sealed yet: nimble token setup (on a terminal, Touch ID)")
+	if !cli.Interactive() {
+		cli.Step("gh's login isn't sealed yet: nimble token setup (on a terminal, Touch ID)")
 		return nil
 	}
 	// no by default: it logs gh out, and what changes gh's own login (gh auth refresh, to add
@@ -190,7 +191,7 @@ func importGh(auto bool) error {
 	if err := tok.Save(path); err != nil {
 		return err
 	}
-	nimble.Step("check the sealed token: one Touch ID")
+	cli.Step("check the sealed token: one Touch ID")
 	back, err := seal.Load(path)
 	var opened []byte
 	if err == nil {
@@ -204,7 +205,7 @@ func importGh(auto bool) error {
 		return fmt.Errorf("gh's login stays as it is — the sealed token didn't open: %w", err)
 	}
 	clearBytes(opened)
-	nimble.Say("gh's login sealed as the token " + name + " → " + nimble.Tilde(path))
+	cli.Say("gh's login sealed as the token " + name + " → " + nimble.Tilde(path))
 	if err := record("tokens: "+name+", sealed from gh's login", path); err != nil {
 		return err
 	}
@@ -213,9 +214,9 @@ func importGh(auto bool) error {
 		logout = append(logout, "--user", user)
 	}
 	if out, err := ghCmd(logout...).CombinedOutput(); err != nil {
-		nimble.Warn("gh auth logout: " + strings.TrimSpace(string(out)))
+		cli.Warn("gh auth logout: " + strings.TrimSpace(string(out)))
 	} else {
-		nimble.Say("gh logged out of github.com: its token is only sealed now")
+		cli.Say("gh logged out of github.com: its token is only sealed now")
 	}
 	if err := setup.TokenShims(); err != nil { // gh with the token, for every caller
 		return err
@@ -228,8 +229,8 @@ func importGh(auto bool) error {
 	if c != nil {
 		grant = c.Grant()
 	}
-	nimble.Step(fmt.Sprintf("gh and git open the token with Touch ID, then for %s per use (tokenGrant in nimble.yaml); locking the screen ends it", grant))
-	nimble.Step("in this shell from its next start (exec $SHELL); the hosts get it with nimble update <host> after nimble push")
+	cli.Step(fmt.Sprintf("gh and git open the token with Touch ID, then for %s per use (tokenGrant in nimble.yaml); locking the screen ends it", grant))
+	cli.Step("in this shell from its next start (exec $SHELL); the hosts get it with nimble update <host> after nimble push")
 	return nil
 }
 

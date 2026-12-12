@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/spf13/cobra"
@@ -52,25 +53,25 @@ func Run(host string, o Opts, remote string) error {
 	if o.Fresh {
 		args = append(args, "-o", "ControlPath=none")
 	}
-	if o.Stdin == nil && nimble.IsTerminal(os.Stdin) {
+	if o.Stdin == nil && cli.IsTerminal(os.Stdin) {
 		args = append(args, "-t")
 	}
 	if o.Agent {
 		args = append(args, "-A")
 	}
 	cmd := SSH(append(args, host, remote)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, nimble.Stdout(), nimble.Stderr() // under a Wait: stop its spinner first
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, cli.Stdout(), cli.Stderr() // under a Wait: stop its spinner first
 	if o.Stdin != nil {
 		cmd.Stdin = o.Stdin
 	}
-	return nimble.Exec(cmd)
+	return cli.Exec(cmd)
 }
 
 // Output runs a command on a host and returns its trimmed stdout ("" if it fails).
 func Output(host, remote string) string {
 	cmd := SSH(host, remote)
-	cmd.Stderr = nimble.Stderr() // a YubiKey's PIN prompt
-	out, err := nimble.ExecOutput(cmd)
+	cmd.Stderr = cli.Stderr() // a YubiKey's PIN prompt
+	out, err := cli.ExecOutput(cmd)
 	if err != nil {
 		return ""
 	}
@@ -96,16 +97,16 @@ func Nimble(host string, o Opts, args string) error {
 func Each(hosts []string, fn func(host string) error) error {
 	failed := 0
 	for _, h := range hosts {
-		nimble.Banner(h)
+		cli.Banner(h)
 		if err := fn(h); err != nil {
-			if !errors.Is(err, nimble.ErrProblems) {
-				nimble.Step(nimble.Red("failed: " + err.Error()))
+			if !errors.Is(err, cli.ErrProblems) {
+				cli.Step(cli.Red("failed: " + err.Error()))
 			}
 			failed++
 		}
 	}
 	if failed > 0 {
-		return nimble.ErrProblems
+		return cli.ErrProblems
 	}
 	return nil
 }

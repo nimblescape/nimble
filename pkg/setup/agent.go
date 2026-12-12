@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -116,18 +117,18 @@ func AgentService(restart bool) error {
 		if err := launchctl("bootstrap", job, path); err != nil {
 			return fmt.Errorf("start nimble agent (launchctl bootstrap %s %s): %w", job, nimble.Tilde(path), err)
 		}
-		nimble.Say("nimble agent runs as a launchd agent (" + AgentLabel + ")")
+		cli.Say("nimble agent runs as a launchd agent (" + AgentLabel + ")")
 	case changed:
 		_ = launchctl("bootout", job+"/"+AgentLabel)
 		if err := launchctl("bootstrap", job, path); err != nil {
 			return err
 		}
-		nimble.Say("nimble agent: launchd job updated")
+		cli.Say("nimble agent: launchd job updated")
 	case restart:
 		if err := launchctl("kickstart", "-k", job+"/"+AgentLabel); err != nil {
 			return err
 		}
-		nimble.Say("nimble agent restarted with the new nimble")
+		cli.Say("nimble agent restarted with the new nimble")
 	}
 	return nil
 }

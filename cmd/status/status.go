@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
@@ -43,7 +44,7 @@ func local() error {
 	if err != nil {
 		return err
 	}
-	r := &nimble.Report{}
+	r := &cli.Report{}
 	host, _ := os.Hostname()
 	self, found := hosts.Self("")
 	var hp *config.Host
@@ -57,23 +58,23 @@ func local() error {
 		return err
 	}
 
-	nimble.Header("This machine")
-	nimble.Info("system", fmt.Sprintf("%s %s, %s@%s", runtime.GOOS, runtime.GOARCH, nimble.CurrentUser(), strings.Split(host, ".")[0]))
-	nimble.Info("host file", hostFile)
+	cli.Header("This machine")
+	cli.Info("system", fmt.Sprintf("%s %s, %s@%s", runtime.GOOS, runtime.GOARCH, nimble.CurrentUser(), strings.Split(host, ".")[0]))
+	cli.Info("host file", hostFile)
 	if !found { // with a host file, its tools and shell are its own
 		tmpl := res.Template
 		if tmpl == "" {
 			tmpl = "none"
 		}
-		nimble.Info("template", tmpl)
+		cli.Info("template", tmpl)
 	}
 	if nimble.IsSnapshot() {
-		nimble.Info("config", nimble.Tilde(nimble.Repo())+" — "+nimble.SnapshotInfo())
+		cli.Info("config", nimble.Tilde(nimble.Repo())+" — "+nimble.SnapshotInfo())
 		if changed, _ := nimble.HostChanges(); changed {
 			r.Note("changed here", hostFile+" — not in the config repo until the workstation's next nimble update "+nimble.SnapshotHost()+" (nimble changes shows it)")
 		}
 	} else {
-		nimble.Info("config repo", nimble.Tilde(nimble.Repo())+" — "+repoState())
+		cli.Info("config repo", nimble.Tilde(nimble.Repo())+" — "+repoState())
 	}
 	for _, h := range keys.Handovers() { // key renewals in progress on this workstation
 		r.Note("handover "+h.Key, h.Describe(c))
@@ -90,9 +91,9 @@ func local() error {
 		r.Bad("login shell", shell+" ("+want+" wanted) — nimble apply")
 	}
 
-	nimble.Header("Tools")
+	cli.Header("Tools")
 	if len(res.Tools) == 0 {
-		nimble.Info("", "none — nothing is installed by nimble on this machine")
+		cli.Info("", "none — nothing is installed by nimble on this machine")
 	}
 	for _, name := range res.Tools {
 		t, ok := setup.FindTool(name)
@@ -133,7 +134,7 @@ func local() error {
 	}
 
 	if found && nimble.IsDebian() && len(self.Services) > 0 {
-		nimble.Header("Services (from the host file)")
+		cli.Header("Services (from the host file)")
 		for _, s := range self.Services {
 			kind, msg := serviceLine(s, self.Name, services.State(s.Repo), services.Active(s.Repo))
 			label := s.Service + " " + s.Repo
@@ -155,7 +156,7 @@ func local() error {
 		}
 	}
 	if len(added) > 0 {
-		nimble.Header("Shell files")
+		cli.Header("Shell files")
 		r.Note("added by other tools", strings.Join(added, ", ")+" (kept as they are)")
 	}
 	return r.Done("run `nimble apply` (or `nimble update` to pull the config first)")
@@ -182,7 +183,7 @@ func serviceLine(s config.Service, host, state string, running bool) (kind, msg 
 	return "ok", "enabled, running (" + services.Unit(s.Repo) + ")"
 }
 
-func nodeStatus(r *nimble.Report, p *config.Pins) {
+func nodeStatus(r *cli.Report, p *config.Pins) {
 	nvm := os.Getenv("NVM_DIR")
 	if v := nimble.JSONField(filepath.Join(nvm, "package.json"), "version"); v != "" {
 		r.OK("nvm", v+" (kept current)")
@@ -205,7 +206,7 @@ func nodeStatus(r *nimble.Report, p *config.Pins) {
 	}
 }
 
-func goStatus(r *nimble.Report, p *config.Pins) {
+func goStatus(r *cli.Report, p *config.Pins) {
 	r.Same("go (~/sdk, default)", p.Go, setup.GoVersion())
 	gobin := setup.GoBinDir()
 	if gobin == "" {
@@ -218,7 +219,7 @@ func goStatus(r *nimble.Report, p *config.Pins) {
 	r.Present("go tools", names, func(n string) bool { return nimble.Exists(filepath.Join(gobin, n)) })
 }
 
-func pythonStatus(r *nimble.Report, p *config.Pins) {
+func pythonStatus(r *cli.Report, p *config.Pins) {
 	if v := nimble.Field(nimble.Output("uv", "--version"), 1); v != "" {
 		r.OK("uv", v+" (kept current)")
 	} else {

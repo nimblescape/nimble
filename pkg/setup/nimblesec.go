@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
@@ -93,25 +94,25 @@ func farmSync(repo string, update bool) {
 	cloned := nimble.Exists(filepath.Join(src, ".git"))
 	if cloned && (repo == "" || farmOrigin(src) != githubURL(repo)) {
 		if farmChanged(src) {
-			nimble.Warn(nimble.Tilde(src) + " has changes of its own — kept; it is no longer the farm of nimble.yaml")
+			cli.Warn(nimble.Tilde(src) + " has changes of its own — kept; it is no longer the farm of nimble.yaml")
 			return
 		}
 		if err := os.RemoveAll(src); err != nil {
-			nimble.Warn("nimblesec farm: " + err.Error())
+			cli.Warn("nimblesec farm: " + err.Error())
 			return
 		}
-		nimble.Say("removed the farm clone " + nimble.Tilde(src))
+		cli.Say("removed the farm clone " + nimble.Tilde(src))
 		cloned = false
 	}
 	switch {
 	case repo == "", cloned && !update:
 		return
 	case cloned && farmChanged(src):
-		nimble.Warn(nimble.Tilde(src) + " has changes of its own — not updated (change the farm in a checkout of your own and name it in NIMBLESEC_FARM)")
+		cli.Warn(nimble.Tilde(src) + " has changes of its own — not updated (change the farm in a checkout of your own and name it in NIMBLESEC_FARM)")
 		return
 	}
 	if err := fetchMain(repo, src); err != nil {
-		nimble.Warn("nimblesec farm: " + err.Error())
+		cli.Warn("nimblesec farm: " + err.Error())
 	}
 }
 
@@ -157,7 +158,7 @@ func gitAuth() []string {
 func fetchMain(repo, src string) error {
 	if nimble.Exists(filepath.Join(src, ".git")) {
 		fetch := append(gitAuth(), "-C", src, "fetch", "--quiet", "--depth", "1", "origin", "main")
-		if err := nimble.Wait("fetch "+repo, nimble.Cmd{Name: "git", Args: fetch}.Do); err != nil {
+		if err := cli.Wait("fetch "+repo, nimble.Cmd{Name: "git", Args: fetch}.Do); err != nil {
 			return cloneErr(repo, err)
 		}
 		return nimble.Cmd{Name: "git", Args: []string{"-C", src, "reset", "--quiet", "--hard", "FETCH_HEAD"}}.Do()
@@ -168,7 +169,7 @@ func fetchMain(repo, src string) error {
 	tmp := src + ".new"
 	_ = os.RemoveAll(tmp)
 	clone := append(gitAuth(), "clone", "--quiet", "--depth", "1", "--branch", "main", githubURL(repo), tmp)
-	if err := nimble.Wait("clone "+repo, nimble.Cmd{Name: "git", Args: clone}.Do); err != nil {
+	if err := cli.Wait("clone "+repo, nimble.Cmd{Name: "git", Args: clone}.Do); err != nil {
 		_ = os.RemoveAll(tmp)
 		return cloneErr(repo, err)
 	}
@@ -198,7 +199,7 @@ func nimblesecBuild() error {
 	if len(head) > 7 {
 		head = head[:7]
 	}
-	if err := nimble.Wait("build nimblesec ("+strings.TrimSpace(head)+")", build.Do); err != nil {
+	if err := cli.Wait("build nimblesec ("+strings.TrimSpace(head)+")", build.Do); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

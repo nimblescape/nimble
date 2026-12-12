@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/term"
+	"github.com/nimblescape/nimble/cli"
 )
 
 // StubMark starts every dotfile nimble manages (~/.zshenv, ~/.zprofile, ~/.zshrc, ~/.bashrc,
@@ -140,7 +140,7 @@ func OutputC(name string, args ...string) string {
 // Run runs a command with the terminal attached (an editor, git asking for credentials):
 // a running spinner stops first.
 func Run(name string, args ...string) error {
-	stopSpinner()
+	cli.StopSpinner()
 	cmd := exec.Command(name, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
@@ -153,7 +153,7 @@ const childEnv = "NIMBLE_CHILD"
 // attached: nimble update has the version it just installed do the steps that write what
 // only that version may write.
 func RunNimble(bin string, args ...string) error {
-	stopSpinner()
+	cli.StopSpinner()
 	cmd := exec.Command(bin, args...)
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -191,11 +191,6 @@ func Exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
-
-// IsTerminal reports whether f is an interactive terminal: the terminal driver answers for
-// it. Being a character device isn't enough — /dev/null is one too, and under docker exec
-// or a service manager stdin can be another system's null device.
-func IsTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 // Field returns the n-th whitespace-separated field of s ("" if missing).
 func Field(s string, n int) string {

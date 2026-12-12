@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/update"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -40,7 +41,7 @@ func newShell() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if remote && nimble.Interactive() {
+			if remote && cli.Interactive() {
 				// first take in what was changed on the host since its last snapshot
 				if err := update.ReadBack(h.Name); err != nil {
 					return err
@@ -82,11 +83,11 @@ func shellChoices(current string) (labels []string, selected string, names map[s
 }
 
 func pickShell(h config.Host) (string, error) {
-	if !nimble.Interactive() {
+	if !cli.Interactive() {
 		return "", errors.New("missing shell (zsh, bash or default): nimble tool shell bash")
 	}
 	labels, selected, names := shellChoices(h.Shell)
-	chosen, err := nimble.Select("Login shell of "+h.Name+" (ESC or Ctrl+C to cancel):", labels, selected)
+	chosen, err := cli.Select("Login shell of "+h.Name+" (ESC or Ctrl+C to cancel):", labels, selected)
 	if err != nil {
 		return "", err
 	}
@@ -102,10 +103,10 @@ func setShell(h config.Host, remote bool, want string) error {
 	}
 	switch {
 	case value == h.Shell && value == "":
-		nimble.Say(h.Name + "'s host file sets no shell already — the system's login shell")
+		cli.Say(h.Name + "'s host file sets no shell already — the system's login shell")
 		return nil
 	case value == h.Shell:
-		nimble.Say(h.Name + "'s shell is " + value + " already")
+		cli.Say(h.Name + "'s shell is " + value + " already")
 		return nil
 	}
 	if errs := config.Validate(setup.KnownTools()); len(errs) > 0 { // nothing to apply it with
@@ -117,9 +118,9 @@ func setShell(h config.Host, remote bool, want string) error {
 	what := "shell " + want
 	if value == "" {
 		what = "shell default (the system's)"
-		nimble.Say("hosts/" + h.Name + ".yaml: no shell — the system's login shell")
+		cli.Say("hosts/" + h.Name + ".yaml: no shell — the system's login shell")
 	} else {
-		nimble.Say("hosts/" + h.Name + ".yaml: shell " + value)
+		cli.Say("hosts/" + h.Name + ".yaml: shell " + value)
 	}
 	if err := nimble.Record("hosts: "+h.Name+" "+what, "hosts"); err != nil {
 		return err

@@ -10,13 +10,9 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/nimblescape/nimble/cli"
 )
-
-// Say announces a change nimble makes ("==> linked ~/.config/git/config").
-func Say(msg string) { stopSpinner(); fmt.Printf("%s %s\n", Bold("==>"), msg) }
-
-// Warn prints a warning on stderr.
-func Warn(msg string) { stopSpinner(); fmt.Fprintf(os.Stderr, "%s %s\n", Yellow("warning:"), msg) }
 
 // ForPrograms annotates a command that programs run, not people: git's credential helper,
 // the agent and its children. No reminder of unpublished changes follows it (git would show
@@ -43,14 +39,14 @@ func (c Cmd) Do() error {
 	cmd := exec.Command(c.Name, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = append(os.Environ(), c.Env...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, Stdout(), Stderr()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, cli.Stdout(), cli.Stderr()
 	if c.Stdin != nil {
 		cmd.Stdin = c.Stdin
 	}
 	if c.Quiet {
 		cmd.Stdout = io.Discard
 	}
-	if err := Exec(cmd); err != nil {
+	if err := cli.Exec(cmd); err != nil {
 		return fmt.Errorf("%s %s: %w", c.Name, strings.Join(c.Args, " "), err)
 	}
 	return nil
@@ -59,7 +55,7 @@ func (c Cmd) Do() error {
 // AsRoot runs a command as root: directly when nimble is root, else through sudo.
 func AsRoot(c Cmd) error {
 	if os.Geteuid() != 0 {
-		stopSpinner() // sudo may ask for a password (on the terminal, not through stderr)
+		cli.StopSpinner() // sudo may ask for a password (on the terminal, not through stderr)
 		args := []string{}
 		if len(c.Env) > 0 {
 			args = append(args, "env")
@@ -142,7 +138,7 @@ func AptInstall(pkgs ...string) ([]string, error) {
 	if len(missing) == 0 {
 		return nil, nil
 	}
-	return missing, Wait("apt install "+strings.Join(missing, " "), func() error {
+	return missing, cli.Wait("apt install "+strings.Join(missing, " "), func() error {
 		if err := AsRoot(Cmd{Name: "apt-get", Args: []string{"update", "-qq"}, Quiet: true}); err != nil {
 			return err
 		}

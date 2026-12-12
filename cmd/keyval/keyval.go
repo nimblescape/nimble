@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/spf13/cobra"
 )
 
@@ -114,7 +114,7 @@ func CompleteFlag(key string, settings func() []Setting) cobra.CompletionFunc {
 // returns the changes as key=value (nil: nothing to save). settings shows the values as they
 // are with the changes so far; it fails when the changes don't validate.
 func Menu(title string, settings func(changes []string) ([]Setting, error)) ([]string, error) {
-	if !nimble.Interactive() {
+	if !cli.Interactive() {
 		return nil, errors.New("missing key=value (no terminal for the menu)")
 	}
 	var changes []string
@@ -141,7 +141,7 @@ func Menu(title string, settings func(changes []string) ([]Setting, error)) ([]s
 			}
 			l := fmt.Sprintf("%-*s  %s", w, s.Key, show)
 			if changed[s.Key] {
-				l += "   " + nimble.Yellow("(changed)")
+				l += "   " + cli.Yellow("(changed)")
 			}
 			labels, byLabel[l] = append(labels, l), s
 		}
@@ -151,8 +151,8 @@ func Menu(title string, settings func(changes []string) ([]Setting, error)) ([]s
 			labels = append(labels, save)
 		}
 		labels = append(labels, discard)
-		pick, err := nimble.Select(title+" — pick a setting (ESC: leave without saving):", labels, "")
-		if errors.Is(err, nimble.ErrCancelled) || pick == discard {
+		pick, err := cli.Select(title+" — pick a setting (ESC: leave without saving):", labels, "")
+		if errors.Is(err, cli.ErrCancelled) || pick == discard {
 			return nil, nil
 		}
 		if err != nil {
@@ -163,7 +163,7 @@ func Menu(title string, settings func(changes []string) ([]Setting, error)) ([]s
 		}
 		s := byLabel[pick]
 		v, err := edit(s)
-		if errors.Is(err, nimble.ErrCancelled) { // back to the menu
+		if errors.Is(err, cli.ErrCancelled) { // back to the menu
 			continue
 		}
 		if err != nil {
@@ -181,7 +181,7 @@ func Menu(title string, settings func(changes []string) ([]Setting, error)) ([]s
 		next = append(next, s.Key+"="+v)
 		got, err := settings(next)
 		if err != nil {
-			nimble.Warn(err.Error() + " — not taken")
+			cli.Warn(err.Error() + " — not taken")
 			continue
 		}
 		changes, ss = next, got
@@ -193,7 +193,7 @@ func Menu(title string, settings func(changes []string) ([]Setting, error)) ([]s
 func edit(s Setting) (string, error) {
 	msg := s.Key + ": " + s.Help
 	if len(s.Choices) == 0 {
-		return nimble.Input(msg+" (empty removes it):", s.Value, nil)
+		return cli.Input(msg+" (empty removes it):", s.Value, nil)
 	}
 	w := 0
 	for _, c := range s.Choices {
@@ -216,7 +216,7 @@ func edit(s Setting) (string, error) {
 				def = l
 			}
 		}
-		pick, err := nimble.Select(msg+" (ESC: back):", labels, def)
+		pick, err := cli.Select(msg+" (ESC: back):", labels, def)
 		return value[pick].Value, err
 	}
 	// a list: the choices by value, their descriptions in a column, so the answer shows the
@@ -237,7 +237,7 @@ func edit(s Setting) (string, error) {
 			checked = append(checked, o)
 		}
 	}
-	picks, err := nimble.Checklist(msg+" (space toggles, enter takes, ESC: back):", shown, descs, checked)
+	picks, err := cli.Checklist(msg+" (space toggles, enter takes, ESC: back):", shown, descs, checked)
 	if err != nil {
 		return "", err
 	}
@@ -259,7 +259,7 @@ type Action struct{ Label, Sub string }
 // a terminal; without one it prints the help as before.
 func Actions(cmd *cobra.Command, title string, actions []Action) func(*cobra.Command, []string) error {
 	return func(c *cobra.Command, args []string) error {
-		if !nimble.Interactive() {
+		if !cli.Interactive() {
 			return c.Help()
 		}
 		var labels []string
@@ -267,8 +267,8 @@ func Actions(cmd *cobra.Command, title string, actions []Action) func(*cobra.Com
 		for _, a := range actions {
 			labels, sub[a.Label] = append(labels, a.Label), a.Sub
 		}
-		pick, err := nimble.Select(title+" (ESC or Ctrl+C to cancel):", labels, "")
-		if errors.Is(err, nimble.ErrCancelled) {
+		pick, err := cli.Select(title+" (ESC or Ctrl+C to cancel):", labels, "")
+		if errors.Is(err, cli.ErrCancelled) {
 			return nil
 		}
 		if err != nil {

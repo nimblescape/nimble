@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
@@ -35,7 +36,7 @@ type yubikeySSHKey struct {
 // yubikeySSHKeys lists the YubiKeys' post-quantum keys that the agent signs with: on Linux, with
 // a terminal; ssh-mldsa87-p384 first.
 var yubikeySSHKeys = func() []yubikeySSHKey {
-	if runtime.GOOS != "linux" || !nimble.Interactive() {
+	if runtime.GOOS != "linux" || !cli.Interactive() {
 		return nil
 	}
 	return yubikeySSHKeysOf(keys.YubiKeyPQs(), keys.YubiKeyMLDSA44s())
@@ -88,14 +89,14 @@ var yubikeySigner = signer{
 			return nil, err
 		}
 		defer y.Close()
-		nimble.Step("the YubiKey " + k.name + " signs (" + k.typ + "): " + strings.ReplaceAll(reason, "\n", " "))
-		pin, err := nimble.Secret("PIV PIN of the YubiKey " + k.name + "?")
+		cli.Step("the YubiKey " + k.name + " signs (" + k.typ + "): " + strings.ReplaceAll(reason, "\n", " "))
+		pin, err := cli.Secret("PIV PIN of the YubiKey " + k.name + "?")
 		if err != nil {
 			return nil, err
 		}
 		pinb := []byte(pin)
 		defer clear(pinb)
-		nimble.Step(k.touches)
+		cli.Step(k.touches)
 		return k.sign(y, pinb, data)
 	},
 }

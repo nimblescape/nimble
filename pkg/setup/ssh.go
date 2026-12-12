@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
@@ -44,7 +45,7 @@ func SSHClient(upgrade bool) error {
 	if _, _, ok := keys.FIDOSSH(); ok {
 		return nil
 	}
-	nimble.Say("brew link openssh (Homebrew's ssh becomes the ssh in PATH)")
+	cli.Say("brew link openssh (Homebrew's ssh becomes the ssh in PATH)")
 	if err := (nimble.Cmd{Name: "brew", Args: []string{"link", "openssh"}, Quiet: true}).Do(); err != nil {
 		return err
 	}
@@ -88,9 +89,9 @@ func knownHosts() ([]keys.HostCA, error) {
 		return nil, err
 	}
 	if changed && len(cas) > 0 {
-		nimble.Say("known_hosts for the host CAs → " + nimble.Tilde(path))
+		cli.Say("known_hosts for the host CAs → " + nimble.Tilde(path))
 	} else if changed {
-		nimble.Say("removed " + nimble.Tilde(path) + " (no host CA in keys/hostca)")
+		cli.Say("removed " + nimble.Tilde(path) + " (no host CA in keys/hostca)")
 	}
 	return cas, nil
 }
@@ -158,7 +159,7 @@ func HostSSHConfig() error {
 		err = os.WriteFile(cfg, []byte(rest), 0o600)
 	}
 	if err == nil {
-		nimble.Say("removed the ssh config for other hosts (no reach in the host file)")
+		cli.Say("removed the ssh config for other hosts (no reach in the host file)")
 	}
 	return err
 }
@@ -185,7 +186,7 @@ func installSSHConfig(want, what string) error {
 		if err := os.WriteFile(gen, []byte(want), 0o644); err != nil {
 			return err
 		}
-		nimble.Say(what + " → " + nimble.Tilde(gen))
+		cli.Say(what + " → " + nimble.Tilde(gen))
 	}
 	if err := WriteAliases(); err != nil { // an alias per host
 		return err
@@ -218,6 +219,6 @@ func installSSHConfig(want, what string) error {
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		return err
 	}
-	nimble.Say("~/.ssh/config: " + include)
+	cli.Say("~/.ssh/config: " + include)
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
@@ -102,7 +103,7 @@ func NewCmdAgent() *cobra.Command {
 			stop := make(chan struct{})
 			defer close(stop)
 			go grants.Watch(stop, 2*time.Second, log)
-			opt := seal.AgentOptions{Upstream: upstream, FIDO2: nimble.Interactive(), Log: log, Grants: grants,
+			opt := seal.AgentOptions{Upstream: upstream, FIDO2: cli.Interactive(), Log: log, Grants: grants,
 				// who is asking: the program, or the host of an ssh session
 				Peer: func(c net.Conn) string { return describePeer(peerPID(c)) },
 				// a stanza that no grant answers opens in a process of its own, which asks for
@@ -123,14 +124,14 @@ func NewCmdAgent() *cobra.Command {
 				// these keys are in no other agent: nimble lists them in front of the others
 				Identities: func() []seal.AgentIdentity { return append(localIdentities(), yubikeyIdentities()...) },
 			}
-			nimble.Say("nimble agent at " + nimble.Tilde(socket))
+			cli.Say("nimble agent at " + nimble.Tilde(socket))
 			if upstream != "" {
-				nimble.Step("ssh requests go to " + nimble.Tilde(upstream))
+				cli.Step("ssh requests go to " + nimble.Tilde(upstream))
 			} else {
-				nimble.Warn("SSH_AUTH_SOCK is not set: the agent opens tokens, but answers no ssh request")
+				cli.Warn("SSH_AUTH_SOCK is not set: the agent opens tokens, but answers no ssh request")
 			}
-			if nimble.Interactive() { // not under launchd
-				nimble.Step("use it: export SSH_AUTH_SOCK=" + nimble.Tilde(socket) + " — Ctrl+C ends it")
+			if cli.Interactive() { // not under launchd
+				cli.Step("use it: export SSH_AUTH_SOCK=" + nimble.Tilde(socket) + " — Ctrl+C ends it")
 			}
 			for {
 				c, err := l.Accept()

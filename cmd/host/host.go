@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/initialize"
 	"github.com/nimblescape/nimble/cmd/keyval"
 	"github.com/nimblescape/nimble/cmd/repo"
@@ -86,7 +87,7 @@ func newCreate() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			name, err := nimble.Arg(args, 0, "host name", nil)
+			name, err := cli.Arg(args, 0, "host name", nil)
 			if err != nil {
 				return err
 			}
@@ -95,7 +96,7 @@ func newCreate() *cobra.Command {
 			}
 			h.Name = name
 			if h.Mode == "" {
-				h.Mode = nimble.Ask("Mode (managed, ssh, workstation)?", "managed")
+				h.Mode = cli.Ask("Mode (managed, ssh, workstation)?", "managed")
 			}
 			switch h.Mode {
 			case "managed", "ssh", "workstation":
@@ -105,7 +106,7 @@ func newCreate() *cobra.Command {
 			// asked before the address: behind a jump host, it is the address seen from there
 			if h.Jump == "" && h.Mode != "workstation" && !cmd.Flags().Changed("jump") {
 				if others := connectableNames(""); len(others) > 0 {
-					h.Jump = nimble.Ask("Reached through another host (jump: "+strings.Join(others, ", ")+"; empty = directly)?", "")
+					h.Jump = cli.Ask("Reached through another host (jump: "+strings.Join(others, ", ")+"; empty = directly)?", "")
 				}
 			}
 			if h.Address == "" && h.Mode != "workstation" {
@@ -113,16 +114,16 @@ func newCreate() *cobra.Command {
 				if h.Jump != "" {
 					q = "Address (hostname or IP, as seen from " + h.Jump + ")?"
 				}
-				if h.Address = nimble.Ask(q, ""); h.Address == "" {
+				if h.Address = cli.Ask(q, ""); h.Address == "" {
 					return errors.New("an address is needed")
 				}
 			}
 			if h.User == "" && h.Mode != "workstation" {
-				h.User = nimble.Ask("Admin user?", "debian")
+				h.User = cli.Ask("Admin user?", "debian")
 			}
 			if h.Domain == "" {
 				def, _ := c.Domain("")
-				h.Domain = nimble.Ask("Domain ("+strings.Join(c.DomainNames(), ", ")+")?", def.Name)
+				h.Domain = cli.Ask("Domain ("+strings.Join(c.DomainNames(), ", ")+")?", def.Name)
 			}
 			if _, err := c.Domain(h.Domain); err != nil {
 				return err
@@ -134,7 +135,7 @@ func newCreate() *cobra.Command {
 				for _, t := range ts {
 					names = append(names, t.Name)
 				}
-				from = nimble.Ask("Template to copy ("+strings.Join(names, ", ")+"; none = no tools)?", c.DefaultTemplate)
+				from = cli.Ask("Template to copy ("+strings.Join(names, ", ")+"; none = no tools)?", c.DefaultTemplate)
 			}
 			if from != "" && from != "none" {
 				t, err := config.TemplateFor(from, h)
@@ -153,12 +154,12 @@ func newCreate() *cobra.Command {
 				_ = config.RemoveHost(h.Name)
 				return errs[0]
 			}
-			nimble.Say("wrote hosts/" + h.Name + ".yaml")
+			cli.Say("wrote hosts/" + h.Name + ".yaml")
 			regenerate()
 			if err := nimble.Record("hosts: add "+h.Name, "hosts"); err != nil {
 				return err
 			}
-			if h.Managed() && !noInit && nimble.Confirm("Set "+h.Name+" up now (nimble init "+h.Name+")?", true) {
+			if h.Managed() && !noInit && cli.Confirm("Set "+h.Name+" up now (nimble init "+h.Name+")?", true) {
 				return hosts.Each([]string{h.Name}, initialize.InitHost)
 			}
 			return nil
@@ -227,7 +228,7 @@ func newSet() *cobra.Command {
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeSet, // host, then key=value (tab completes keys and values)
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "host", hostNames())
+			name, err := cli.Arg(args, 0, "host", hostNames())
 			if err != nil {
 				return err
 			}
@@ -240,7 +241,7 @@ func newSet() *cobra.Command {
 					return err
 				}
 				if len(settings) == 0 {
-					nimble.Say("nothing changed")
+					cli.Say("nothing changed")
 					return nil
 				}
 			}
@@ -279,13 +280,13 @@ func set(name string, settings []string) error {
 		restore() // keep the file valid
 		return errs[0]
 	}
-	nimble.Say("updated hosts/" + name + ".yaml")
+	cli.Say("updated hosts/" + name + ".yaml")
 	regenerate()
 	if err := nimble.Record("hosts: "+name+" "+strings.Join(settings, " "), "hosts"); err != nil {
 		return err
 	}
 	if nimble.IsSnapshot() && touchesSSH(settings) { // the other host files are on the workstation
-		nimble.Step("the workstation renders the ssh config: nimble update " + name + " there")
+		cli.Step("the workstation renders the ssh config: nimble update " + name + " there")
 		return nil
 	}
 	onlyJump := true // the workstation's ssh config has it already; nothing on the host
@@ -297,13 +298,13 @@ func set(name string, settings []string) error {
 	switch self, ok := hosts.Self(""); {
 	case onlyJump:
 	case ok && self.Name == name:
-		nimble.Step("apply it: nimble update")
+		cli.Step("apply it: nimble update")
 	default:
-		nimble.Step("apply it: nimble update " + name)
+		cli.Step("apply it: nimble update " + name)
 	}
 	// hosts that have an ssh entry for this one get the change with their own update
 	if others := reachers(name); len(others) > 0 && touchesEntry(settings) {
-		nimble.Step("and in the ssh config of " + strings.Join(others, ", ") + ": nimble update " + strings.Join(others, " "))
+		cli.Step("and in the ssh config of " + strings.Join(others, ", ") + ": nimble update " + strings.Join(others, " "))
 	}
 	return nil
 }
@@ -366,20 +367,20 @@ func confirmCopy(host, name string) error {
 	if shell == "" {
 		shell = "the system's"
 	}
-	nimble.Say("copy template " + name + " into hosts/" + host + ".yaml: tools [" + strings.Join(t.Tools, ", ") + "], shell " + shell)
+	cli.Say("copy template " + name + " into hosts/" + host + ".yaml: tools [" + strings.Join(t.Tools, ", ") + "], shell " + shell)
 	if len(dropped) == 0 {
 		return nil
 	}
-	nimble.Warn("no longer in " + host + "'s tools: " + strings.Join(dropped, ", ") + " (they stay installed; nimble tool select uninstalls)")
-	if !nimble.Interactive() {
+	cli.Warn("no longer in " + host + "'s tools: " + strings.Join(dropped, ", ") + " (they stay installed; nimble tool select uninstalls)")
+	if !cli.Interactive() {
 		return nil
 	}
-	yes, err := nimble.ConfirmOrCancel("Replace "+host+"'s tools with template "+name+"'s?", false)
+	yes, err := cli.ConfirmOrCancel("Replace "+host+"'s tools with template "+name+"'s?", false)
 	if err != nil {
 		return err
 	}
 	if !yes {
-		return nimble.ErrCancelled
+		return cli.ErrCancelled
 	}
 	return nil
 }
@@ -391,7 +392,7 @@ func newEdit() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: hosts.CompleteHostNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "host", hostNames())
+			name, err := cli.Arg(args, 0, "host", hostNames())
 			if err != nil {
 				return err
 			}
@@ -403,7 +404,7 @@ func newEdit() *cobra.Command {
 			}
 			if errs := config.Validate(setup.KnownTools()); len(errs) > 0 {
 				for _, e := range errs {
-					nimble.Warn(e.Error())
+					cli.Warn(e.Error())
 				}
 				return errors.New("hosts/" + name + ".yaml has problems — fix them (nimble host edit " + name + ")")
 			}
@@ -476,7 +477,7 @@ func newShow() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: hosts.CompleteHostNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "host", hostNames())
+			name, err := cli.Arg(args, 0, "host", hostNames())
 			if err != nil {
 				return err
 			}
@@ -609,7 +610,7 @@ func newRemove() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: hosts.CompleteHostNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "host", hostNames())
+			name, err := cli.Arg(args, 0, "host", hostNames())
 			if err != nil {
 				return err
 			}
@@ -626,7 +627,7 @@ func newRemove() *cobra.Command {
 					return fmt.Errorf("%s is the %s of %s — change that first: nimble host set %s %s=…", name, key, other, other, key)
 				}
 			}
-			nimble.Say("removed hosts/" + name + ".yaml")
+			cli.Say("removed hosts/" + name + ".yaml")
 			regenerate()
 			return nimble.Record("hosts: remove "+name, "hosts")
 		},

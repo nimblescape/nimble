@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/keyval"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -67,7 +68,7 @@ func newList() *cobra.Command {
 			for _, n := range names {
 				note := ""
 				if fi, err := os.Stat(config.ExpandDir(m[n])); err != nil || !fi.IsDir() {
-					note = nimble.Yellow("   (no such folder on this machine)")
+					note = cli.Yellow("   (no such folder on this machine)")
 				}
 				fmt.Printf("  %-*s  %s%s\n", w, n, m[n], note)
 			}
@@ -116,24 +117,24 @@ func newAdd() *cobra.Command {
 					return err
 				}
 			} else {
-				if !nimble.Interactive() {
+				if !cli.Interactive() {
 					return errors.New("missing alias name: nimble alias add <name>")
 				}
-				if name, err = nimble.Input("Alias for "+dir+" — name:", suggest(wd, m), valid); err != nil {
+				if name, err = cli.Input("Alias for "+dir+" — name:", suggest(wd, m), valid); err != nil {
 					return err
 				}
 			}
 			switch old, ok := m[name]; {
 			case ok && old == dir:
-				nimble.Say(name + " goes to " + dir + " already")
+				cli.Say(name + " goes to " + dir + " already")
 			case ok:
-				if nimble.Interactive() {
-					yes, err := nimble.ConfirmOrCancel(name+" goes to "+old+" — make it go to "+dir+"?", true)
+				if cli.Interactive() {
+					yes, err := cli.ConfirmOrCancel(name+" goes to "+old+" — make it go to "+dir+"?", true)
 					if err != nil {
 						return err
 					}
 					if !yes {
-						return nimble.ErrCancelled
+						return cli.ErrCancelled
 					}
 				}
 				fallthrough
@@ -142,7 +143,7 @@ func newAdd() *cobra.Command {
 				if err := save(m); err != nil {
 					return err
 				}
-				nimble.Say("alias " + name + " → cd " + dir)
+				cli.Say("alias " + name + " → cd " + dir)
 				warnOthers(name)
 			}
 			return takeEffect(nil)
@@ -177,10 +178,10 @@ func newRemove() *cobra.Command {
 			names := args
 			if len(names) == 0 {
 				if len(m) == 0 {
-					nimble.Say("no directory aliases")
+					cli.Say("no directory aliases")
 					return nil
 				}
-				if !nimble.Interactive() {
+				if !cli.Interactive() {
 					return errors.New("missing alias name: nimble alias remove <name>")
 				}
 				labels, byLabel := []string{}, map[string]string{}
@@ -192,8 +193,8 @@ func newRemove() *cobra.Command {
 					l := fmt.Sprintf("%-*s  %s", w, n, m[n])
 					labels, byLabel[l] = append(labels, l), n
 				}
-				pick, err := nimble.Select("Remove which alias? (ESC or Ctrl+C to cancel)", labels, "")
-				if errors.Is(err, nimble.ErrCancelled) {
+				pick, err := cli.Select("Remove which alias? (ESC or Ctrl+C to cancel)", labels, "")
+				if errors.Is(err, cli.ErrCancelled) {
 					return nil
 				}
 				if err != nil {
@@ -207,7 +208,7 @@ func newRemove() *cobra.Command {
 				}
 			}
 			for _, n := range names {
-				nimble.Say("removed alias " + n + " (cd " + m[n] + ")")
+				cli.Say("removed alias " + n + " (cd " + m[n] + ")")
 				delete(m, n)
 			}
 			if err := save(m); err != nil {
@@ -267,11 +268,11 @@ func takeEffect(removed []string) error {
 	next := os.Getenv(setup.NextEnv)
 	if next == "" || !filepath.IsAbs(next) || !strings.HasPrefix(filepath.Base(next), "nimble-next.") {
 		if strings.Contains(nimble.ReadTrim(filepath.Join(nimble.Home(), ".zshrc"))+nimble.ReadTrim(filepath.Join(nimble.Home(), ".bashrc")), setup.AliasesFile) {
-			nimble.Step("in this shell from its next start (or now: exec $SHELL)")
+			cli.Step("in this shell from its next start (or now: exec $SHELL)")
 		} else {
-			nimble.Step("the shells don't load nimble's aliases yet: nimble apply once, then a new shell")
+			cli.Step("the shells don't load nimble's aliases yet: nimble apply once, then a new shell")
 		}
-		nimble.Step("nimble push takes it to your other workstations")
+		cli.Step("nimble push takes it to your other workstations")
 		return nil
 	}
 	var b strings.Builder
@@ -282,7 +283,7 @@ func takeEffect(removed []string) error {
 	if err := os.WriteFile(next, []byte(b.String()), 0o600); err != nil {
 		return err
 	}
-	nimble.Step("works in this shell now; nimble push takes it to your other workstations")
+	cli.Step("works in this shell now; nimble push takes it to your other workstations")
 	return nil
 }
 
@@ -291,7 +292,7 @@ func warnOthers(name string) {
 	for _, f := range []string{"shell/common.sh", "personal/shell/common.sh", "local.sh"} {
 		for _, l := range strings.Split(nimble.ReadTrim(nimble.RepoFile(f)), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(l), "alias "+name+"=") {
-				nimble.Warn(name + " is an alias in ~/.nimble/" + f + " too — this one wins (it loads last); that line can go")
+				cli.Warn(name + " is an alias in ~/.nimble/" + f + " too — this one wins (it loads last); that line can go")
 			}
 		}
 	}

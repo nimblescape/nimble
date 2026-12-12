@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
@@ -44,7 +45,7 @@ var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 func validity(e keys.Enclave) string {
 	switch {
 	case !e.Valid:
-		return nimble.Red("expired / not valid")
+		return cli.Red("expired / not valid")
 	case e.ValidTo.IsZero():
 		return "valid"
 	default:
@@ -72,12 +73,12 @@ func newList() *cobra.Command {
 			}
 			mark := func(k keys.Public) string {
 				if local[k.ID()] {
-					return nimble.Green("  ← this Mac")
+					return cli.Green("  ← this Mac")
 				}
 				return ""
 			}
 			for _, d := range c.Domains {
-				nimble.Header("Domain " + d.Name + " — daily key label " + d.Label)
+				cli.Header("Domain " + d.Name + " — daily key label " + d.Label)
 				for _, k := range keys.Repo() {
 					if k.Kind == "enclave" && k.Label == d.Label {
 						fmt.Printf("  %-36s %s%s\n", "enclave/"+k.Name, k.Type, mark(k))
@@ -89,7 +90,7 @@ func newList() *cobra.Command {
 					}
 				}
 			}
-			nimble.Header("YubiKey backups — trusted in every domain")
+			cli.Header("YubiKey backups — trusted in every domain")
 			for _, k := range keys.Repo() {
 				switch k.Kind {
 				case "yubikey":
@@ -99,11 +100,11 @@ func newList() *cobra.Command {
 				}
 			}
 			if runtime.GOOS == "darwin" {
-				nimble.Header("This Mac's daily keys — sealed in the Secure Enclave")
+				cli.Header("This Mac's daily keys — sealed in the Secure Enclave")
 				for _, l := range keys.LocalDailies() {
-					role := nimble.Green("  ← in use")
+					role := cli.Green("  ← in use")
 					if l.Old {
-						role = nimble.Yellow("  ← the old key, kept for the handover")
+						role = cli.Yellow("  ← the old key, kept for the handover")
 					}
 					fmt.Printf("  %-16s %s%s\n", l.Label, nimble.Tilde(l.Path()), role)
 				}
@@ -114,23 +115,23 @@ func newList() *cobra.Command {
 					}
 				}
 				if es := keys.Enclaves(); len(es) > 0 {
-					nimble.Header("P-256 keys of this Mac's Secure Enclave (sc_auth) — nimble doesn't use them alone")
+					cli.Header("P-256 keys of this Mac's Secure Enclave (sc_auth) — nimble doesn't use them alone")
 					for _, e := range es {
 						role := ""
 						if old[e.Fingerprint] {
-							role = nimble.Yellow("  ← the old daily key, kept for the handover")
+							role = cli.Yellow("  ← the old daily key, kept for the handover")
 						}
 						fmt.Printf("  %-16s protection %-5s %s%s\n", e.Label, e.Protection, validity(e), role)
 					}
 				}
 			}
 			if hs := keys.Handovers(); len(hs) > 0 {
-				nimble.Header("Handovers — renewed keys, the old one still kept")
+				cli.Header("Handovers — renewed keys, the old one still kept")
 				for _, h := range hs {
 					fmt.Printf("  %-36s renewed %s\n", h.Key, h.Since.Format("2006-01-02"))
 					line := "    " + h.Describe(c)
 					if h.Overdue() && len(h.Waiting(c)) > 0 {
-						line = nimble.Yellow(line)
+						line = cli.Yellow(line)
 					}
 					fmt.Println(line)
 				}
@@ -225,7 +226,7 @@ func newEnclave() *cobra.Command {
 			case err != nil && !errors.Is(err, os.ErrNotExist):
 				return err
 			case err == nil && !renew:
-				nimble.Step("daily key " + nimble.Tilde(path) + " — " + seal.Ed25519Type + ", sealed in the Secure Enclave")
+				cli.Step("daily key " + nimble.Tilde(path) + " — " + seal.Ed25519Type + ", sealed in the Secure Enclave")
 			case err == nil || legacy: // a new key, and a handover from the old one, which stays until the hosts have the new one
 				return handOver(c, label, machine, cur, err == nil, span)
 			default:
@@ -248,7 +249,7 @@ func newEnclave() *cobra.Command {
 			if err := nimble.Record("keys: add "+strings.Join(made, ", "), "keys"); err != nil {
 				return err
 			}
-			nimble.Step("roll it out: nimble update all")
+			cli.Step("roll it out: nimble update all")
 			return nil
 		},
 	}
@@ -325,7 +326,7 @@ func createDaily(path, machine string) (keys.LocalDaily, error) {
 	if err != nil {
 		return keys.LocalDaily{}, fmt.Errorf("the enclave helper didn't build (xcode-select --install): %w", err)
 	}
-	nimble.Step("create the daily key " + nimble.Tilde(path) + " (" + seal.Ed25519Type + ", sealed in the Secure Enclave with ML-KEM-1024 + P-256)")
+	cli.Step("create the daily key " + nimble.Tilde(path) + " (" + seal.Ed25519Type + ", sealed in the Secure Enclave with ML-KEM-1024 + P-256)")
 	k, err := h.CreateEd25519()
 	if err != nil {
 		return keys.LocalDaily{}, err
@@ -347,7 +348,7 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 		if old := keys.OldDailies(label); len(old) > 0 {
 			return errors.New("a handover from an earlier key is still running (" + nimble.Tilde(old[0]) + ") — let it end, or end it: nimble key enclave retire [domain]")
 		}
-		nimble.Step("renewing the daily key " + nimble.Tilde(path))
+		cli.Step("renewing the daily key " + nimble.Tilde(path))
 		if _, err := createDaily(path+".new", machine); err != nil { // first the new key, then the switch
 			return err
 		}
@@ -359,7 +360,7 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 		}
 		oldLine = cur.Line()
 	} else {
-		nimble.Step("the daily key is the P-256 key of the Secure Enclave (" + nimble.Tilde(keys.SKHandlePath(label)) + ") — no host shall rely on it alone: replacing it")
+		cli.Step("the daily key is the P-256 key of the Secure Enclave (" + nimble.Tilde(keys.SKHandlePath(label)) + ") — no host shall rely on it alone: replacing it")
 		if _, err := createDaily(path, machine); err != nil {
 			return err
 		}
@@ -385,15 +386,15 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 	if err := nimble.Record("keys: "+what, "keys"); err != nil {
 		return err
 	}
-	nimble.Say("the new key is the daily key now; the old one stays on this Mac until every host has the new one, at most until " + until.Format("2006-01-02"))
-	nimble.Step("roll it out: nimble update all — the old key opens the hosts until they have the new one; then nimble removes it")
+	cli.Say("the new key is the daily key now; the old one stays on this Mac until every host has the new one, at most until " + until.Format("2006-01-02"))
+	cli.Step("roll it out: nimble update all — the old key opens the hosts until they have the new one; then nimble removes it")
 	return nil
 }
 
 // sshConfig regenerates the ssh config: it lists a kept old key next to the new one.
 func sshConfig(c *config.Config) {
 	if err := setup.SSHConfig(c); err != nil {
-		nimble.Warn("ssh config: " + err.Error())
+		cli.Warn("ssh config: " + err.Error())
 	}
 }
 
@@ -403,7 +404,7 @@ func sshConfig(c *config.Config) {
 func dropOldKey(c *config.Config, label, key string) error {
 	old := keys.OldDailies(label)
 	if len(old) == 0 {
-		nimble.Step("no old key is kept")
+		cli.Step("no old key is kept")
 		return keys.EndHandover(key)
 	}
 	for _, p := range old {
@@ -411,17 +412,17 @@ func dropOldKey(c *config.Config, label, key string) error {
 		if e, ok := keys.SKKey(p); ok {
 			what += " and its P-256 key " + e.Label + " in the Secure Enclave"
 		}
-		nimble.Step("remove " + what)
+		cli.Step("remove " + what)
 	}
 	h, tracked := keys.FindHandover(key)
 	switch waiting := h.Waiting(c); {
 	case !tracked: // renewed by an older nimble: it didn't note the updated hosts
-		if !nimble.Confirm("Has every managed host had nimble update since the renewal? A host that hasn't can then only be reached with a YubiKey backup.", false) {
+		if !cli.Confirm("Has every managed host had nimble update since the renewal? A host that hasn't can then only be reached with a YubiKey backup.", false) {
 			return errors.New("kept the old key")
 		}
 	case len(waiting) > 0:
-		nimble.Warn("still without the new key: " + strings.Join(waiting, ", ") + " — after this only a YubiKey backup reaches them")
-		if !nimble.Confirm("Remove the old key anyway?", false) {
+		cli.Warn("still without the new key: " + strings.Join(waiting, ", ") + " — after this only a YubiKey backup reaches them")
+		if !cli.Confirm("Remove the old key anyway?", false) {
 			return errors.New("kept the old key — nimble update " + strings.Join(waiting, " ") + " first")
 		}
 	}
@@ -429,7 +430,7 @@ func dropOldKey(c *config.Config, label, key string) error {
 		return err
 	}
 	sshConfig(c)
-	nimble.Say("removed the old daily key")
+	cli.Say("removed the old daily key")
 	return keys.EndHandover(key)
 }
 
@@ -499,35 +500,35 @@ func (pk macPQKey) make(label, machine string) bool {
 	switch {
 	case err == nil:
 		if err := writePublic(machine); err != nil {
-			nimble.Warn(pk.typ + " key: " + err.Error())
+			cli.Warn(pk.typ + " key: " + err.Error())
 			return false
 		}
 	case errors.Is(err, seal.ErrOldHelperKey):
-		nimble.Warn(pk.typ + " key: " + err.Error() + ": rm " + nimble.Tilde(pk.path(label)) + ".enclave " +
+		cli.Warn(pk.typ + " key: " + err.Error() + ": rm " + nimble.Tilde(pk.path(label)) + ".enclave " +
 			nimble.Tilde(pk.path(label)) + ".pub, then nimble key enclave")
 		return false
 	case !errors.Is(err, os.ErrNotExist):
-		nimble.Warn(pk.typ + " key: " + err.Error() + " — left as it is")
+		cli.Warn(pk.typ + " key: " + err.Error() + " — left as it is")
 		return false
 	default:
 		if v := seal.MacOSMajor(); v < 26 {
-			nimble.Step("no " + pk.typ + " key: it needs macOS 26 or later (this Mac: " + nimble.Output("sw_vers", "-productVersion") + ")")
+			cli.Step("no " + pk.typ + " key: it needs macOS 26 or later (this Mac: " + nimble.Output("sw_vers", "-productVersion") + ")")
 			return false
 		}
 		h, err := seal.EnclaveHelper()
 		if err != nil {
-			nimble.Warn("no " + pk.typ + " key: the enclave helper didn't build (xcode-select --install): " + err.Error())
+			cli.Warn("no " + pk.typ + " key: the enclave helper didn't build (xcode-select --install): " + err.Error())
 			return false
 		}
-		nimble.Step("create the post-quantum key " + nimble.Tilde(pk.path(label)) + " (" + pk.typ + ": " + pk.how + ")")
+		cli.Step("create the post-quantum key " + nimble.Tilde(pk.path(label)) + " (" + pk.typ + ": " + pk.how + ")")
 		if err := pk.create(h, label, machine); err != nil {
-			nimble.Warn("no " + pk.typ + " key: " + err.Error())
+			cli.Warn("no " + pk.typ + " key: " + err.Error())
 			return false
 		}
 	}
 	added, err := addToRepo(pk.path(label)+".pub", pk.kind, machine)
 	if err != nil {
-		nimble.Warn(pk.typ + " key: " + err.Error())
+		cli.Warn(pk.typ + " key: " + err.Error())
 		return false
 	}
 	return added
@@ -541,7 +542,7 @@ func addToRepo(pubFile, kind, name string) (bool, error) {
 	}
 	for _, k := range keys.Repo() {
 		if k.ID() == p.ID() {
-			nimble.Step("already in the inventory as keys/" + k.Kind + "/" + k.Name + ".pub")
+			cli.Step("already in the inventory as keys/" + k.Kind + "/" + k.Name + ".pub")
 			return false, nil
 		}
 	}
@@ -552,7 +553,7 @@ func addToRepo(pubFile, kind, name string) (bool, error) {
 	if err := os.WriteFile(dst, []byte(p.Type+" "+p.Key+" "+name+"\n"), 0o644); err != nil {
 		return false, err
 	}
-	nimble.Say("added keys/" + kind + "/" + name + ".pub")
+	cli.Say("added keys/" + kind + "/" + name + ".pub")
 	return true, nil
 }
 
@@ -611,14 +612,14 @@ func newYubikey() *cobra.Command {
 			if _, err := exec.LookPath("ykman"); !ok || err != nil {
 				return errors.New("YubiKeys need ykman and an OpenSSH that talks to FIDO keys — nimble apply sets them up, then again")
 			}
-			if !nimble.Interactive() {
+			if !cli.Interactive() {
 				return errors.New("a YubiKey takes a guided dialog (PIN, touch) — run it in a terminal")
 			}
 			if renew || dropOld {
 				if renew && dropOld {
 					return errors.New("renew or retire, not both")
 				}
-				name, err := nimble.Arg(args, 0, "YubiKey", yubikeyNames())
+				name, err := cli.Arg(args, 0, "YubiKey", yubikeyNames())
 				if err != nil {
 					return err
 				}
@@ -638,7 +639,7 @@ func newYubikey() *cobra.Command {
 			var added []string
 			for {
 				if name == "" {
-					name = nimble.Ask("Name for this YubiKey (e.g. where its safe is)?", "")
+					name = cli.Ask("Name for this YubiKey (e.g. where its safe is)?", "")
 					if name == "" {
 						break
 					}
@@ -656,7 +657,7 @@ func newYubikey() *cobra.Command {
 					if (errPQ == nil && err44 == nil) || runtime.GOOS != "linux" {
 						return fmt.Errorf("keys/yubikey/%s.pub exists — another name, or nimble key remove %s first", name, name)
 					}
-					nimble.Step("'" + name + "' is registered: it gets the post-quantum keys it lacks now")
+					cli.Step("'" + name + "' is registered: it gets the post-quantum keys it lacks now")
 					plugIn(name)
 					ok = yubikeyPQ(name)
 				} else {
@@ -668,8 +669,8 @@ func newYubikey() *cobra.Command {
 				if ok {
 					added = append(added, name)
 				}
-				nimble.Pause("Done — unplug '" + name + "', label it and put it in its safe")
-				if !nimble.Confirm("Register another YubiKey?", false) {
+				cli.Pause("Done — unplug '" + name + "', label it and put it in its safe")
+				if !cli.Confirm("Register another YubiKey?", false) {
 					break
 				}
 				name = ""
@@ -680,7 +681,7 @@ func newYubikey() *cobra.Command {
 			if err := nimble.Record("keys: add yubikey "+strings.Join(added, ", "), "keys"); err != nil {
 				return err
 			}
-			nimble.Step("roll them out: nimble update all — then try one: nimble status <host> --yubikey")
+			cli.Step("roll them out: nimble update all — then try one: nimble status <host> --yubikey")
 			return nil
 		},
 	}
@@ -742,12 +743,12 @@ func yubikeyNames() []string {
 
 // plugIn waits until exactly one YubiKey — the one called name — is plugged in.
 func plugIn(name string) {
-	nimble.Pause("Plug in the YubiKey '" + name + "' — only this one")
+	cli.Pause("Plug in the YubiKey '" + name + "' — only this one")
 	for n := keys.Plugged(); n != 1 && n >= 0; n = keys.Plugged() {
 		if n == 0 {
-			nimble.Pause("No YubiKey found — plug it in")
+			cli.Pause("No YubiKey found — plug it in")
 		} else {
-			nimble.Pause(fmt.Sprintf("%d YubiKeys plugged in — unplug all but '%s'", n, name))
+			cli.Pause(fmt.Sprintf("%d YubiKeys plugged in — unplug all but '%s'", n, name))
 		}
 	}
 }
@@ -755,7 +756,7 @@ func plugIn(name string) {
 // identify reads the nimble keys on the plugged-in YubiKey (asks for its PIN) and checks
 // that it is the registered backup name: its handles, the registered one first.
 func identify(keygen, name, dir string) ([]string, error) {
-	nimble.Step("read its nimble keys: enter the YubiKey's PIN")
+	cli.Step("read its nimble keys: enter the YubiKey's PIN")
 	handles, err := keys.BackupHandles(keygen, dir)
 	if err != nil {
 		return nil, err
@@ -788,7 +789,7 @@ func renewYubikey(keygen, name string, span time.Duration) error {
 	}
 	old := handles[0]
 	now := time.Now()
-	nimble.Step("create the new key: enter the PIN, then touch the YubiKey when it blinks")
+	cli.Step("create the new key: enter the PIN, then touch the YubiKey when it blinks")
 	if err := nimble.Run(keygen, "-t", "ed25519-sk", "-O", "resident", "-O", "verify-required",
 		"-O", "application="+keys.RenewedApplication(now), "-C", "yubikey-"+name, "-N", "", "-f", filepath.Join(tmp, "renewed")); err != nil {
 		return fmt.Errorf("%w — is the PIN right?", err)
@@ -807,10 +808,10 @@ func renewYubikey(keygen, name string, span time.Duration) error {
 	if err := nimble.Record("keys: renew yubikey/"+name, "keys"); err != nil {
 		return err
 	}
-	nimble.Say("'" + name + "' carries the new key and, until the handover ends, the old one")
-	nimble.Pause("Unplug '" + name + "' — it can go back into its safe")
-	nimble.Step("roll it out: nimble update all (by " + h.Until.Format("2006-01-02") + ") — nimble key list shows which hosts still trust only the old key")
-	nimble.Step("then delete the old key from it: nimble key yubikey retire " + name)
+	cli.Say("'" + name + "' carries the new key and, until the handover ends, the old one")
+	cli.Pause("Unplug '" + name + "' — it can go back into its safe")
+	cli.Step("roll it out: nimble update all (by " + h.Until.Format("2006-01-02") + ") — nimble key list shows which hosts still trust only the old key")
+	cli.Step("then delete the old key from it: nimble key yubikey retire " + name)
 	return nil
 }
 
@@ -825,8 +826,8 @@ func dropOldYubikey(keygen, name string) error {
 	key := "yubikey/" + name
 	if h, ok := keys.FindHandover(key); ok {
 		if waiting := h.Waiting(c); len(waiting) > 0 {
-			nimble.Warn("still without the new key: " + strings.Join(waiting, ", ") + " — after this, '" + name + "' no longer reaches them")
-			if !nimble.Confirm("Delete the old key anyway?", false) {
+			cli.Warn("still without the new key: " + strings.Join(waiting, ", ") + " — after this, '" + name + "' no longer reaches them")
+			if !cli.Confirm("Delete the old key anyway?", false) {
 				return errors.New("kept the old key — nimble update " + strings.Join(waiting, " ") + " first")
 			}
 		}
@@ -842,7 +843,7 @@ func dropOldYubikey(keygen, name string) error {
 		return err
 	}
 	current := keys.Application(handles[0])
-	nimble.Step("list its credentials: enter the PIN once more")
+	cli.Step("list its credentials: enter the PIN once more")
 	creds, err := keys.Credentials()
 	if err != nil {
 		return err
@@ -852,18 +853,18 @@ func dropOldYubikey(keygen, name string) error {
 		if !strings.HasPrefix(cr.App, keys.BackupApplication) || cr.App == current || current == "" {
 			continue // not nimble's, or the key in use
 		}
-		nimble.Step("delete the old key " + cr.App + " (enter the PIN)")
+		cli.Step("delete the old key " + cr.App + " (enter the PIN)")
 		if err := keys.DeleteCredential(cr); err != nil {
 			return err
 		}
 		dropped++
 	}
 	if dropped == 0 {
-		nimble.Say("'" + name + "' carries no old nimble key")
+		cli.Say("'" + name + "' carries no old nimble key")
 	} else {
-		nimble.Say("deleted the old key from '" + name + "'")
+		cli.Say("deleted the old key from '" + name + "'")
 	}
-	nimble.Pause("Unplug '" + name + "' — it can go back into its safe")
+	cli.Pause("Unplug '" + name + "' — it can go back into its safe")
 	return keys.EndHandover(key)
 }
 
@@ -872,7 +873,7 @@ func dropOldYubikey(keygen, name string) error {
 func registerYubikey(keygen, name string) (bool, error) {
 	plugIn(name)
 	if set, known := keys.FIDOPin(); known && !set {
-		nimble.Step("this YubiKey has no FIDO2 PIN yet: choose one (at least 4 characters). It is asked for at every use, and 8 wrong tries in a row block the key")
+		cli.Step("this YubiKey has no FIDO2 PIN yet: choose one (at least 4 characters). It is asked for at every use, and 8 wrong tries in a row block the key")
 		if err := nimble.Run("ykman", "fido", "access", "change-pin"); err != nil {
 			return false, err
 		}
@@ -885,16 +886,16 @@ func registerYubikey(keygen, name string) (bool, error) {
 
 	// A new key with the same application would replace the one on the YubiKey, and a public
 	// key registered for it would stop working: look first.
-	nimble.Step("look for a nimble key on it: enter the YubiKey's PIN")
+	cli.Step("look for a nimble key on it: enter the YubiKey's PIN")
 	pub := ""
 	if handles, err := keys.BackupHandles(keygen, tmp); err != nil {
-		nimble.Warn(err.Error() + " — creating a new key")
+		cli.Warn(err.Error() + " — creating a new key")
 	} else if len(handles) > 0 { // the registered one, else the newest
-		nimble.Step("it carries a nimble key already: registering that one")
+		cli.Step("it carries a nimble key already: registering that one")
 		pub = handles[0] + ".pub"
 	}
 	if pub == "" {
-		nimble.Step("create the key: enter the PIN, then touch the YubiKey when it blinks")
+		cli.Step("create the key: enter the PIN, then touch the YubiKey when it blinks")
 		err := nimble.Run(keygen, "-t", "ed25519-sk", "-O", "resident", "-O", "verify-required",
 			"-O", "application="+keys.BackupApplication, "-C", "yubikey-"+name, "-N", "", "-f", filepath.Join(tmp, "new"))
 		if err != nil {
@@ -933,7 +934,7 @@ func newRemove() *cobra.Command {
 			return out, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "key", keyNames())
+			name, err := cli.Arg(args, 0, "key", keyNames())
 			if err != nil {
 				return err
 			}
@@ -960,7 +961,7 @@ func newRemove() *cobra.Command {
 						return err
 					}
 				}
-				nimble.Say("removed keys/" + t.Kind + "/" + t.Name + ".pub")
+				cli.Say("removed keys/" + t.Kind + "/" + t.Name + ".pub")
 				if err := keys.EndHandover(t.Kind + "/" + t.Name); err != nil { // nothing left to hand over to
 					return err
 				}
@@ -969,7 +970,7 @@ func newRemove() *cobra.Command {
 			if err := nimble.Record("keys: remove "+strings.Join(removed, ", "), "keys"); err != nil {
 				return err
 			}
-			nimble.Step("revoke it on the hosts: nimble update all")
+			cli.Step("revoke it on the hosts: nimble update all")
 			return nil
 		},
 	}

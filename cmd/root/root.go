@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/alias"
 	"github.com/nimblescape/nimble/cmd/apply"
 	"github.com/nimblescape/nimble/cmd/bootstrap"
@@ -100,11 +101,7 @@ func NewRootCmd(version string) *cobra.Command {
 // reads it: once, the templates are copied into the host files (config.MigrateHosts) and
 // that is committed. Shell completion and hosts (their snapshot comes migrated) skip it.
 func migrate(c *cobra.Command) error {
-	switch c.Name() {
-	case cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd, "completion", "help":
-		return nil
-	}
-	if p := c.Parent(); (p != nil && p.Name() == "completion") || !nimble.IsCheckout() || nimble.IsSnapshot() {
+	if cli.IsHelpOrCompletion(c) || !nimble.IsCheckout() || nimble.IsSnapshot() {
 		return nil
 	}
 	changed, migrated, err := config.MigrateHosts()
@@ -116,7 +113,7 @@ func migrate(c *cobra.Command) error {
 	}
 	msg := "hosts: copy the templates into the host files\n\nA host file now holds its tools and shell itself; templates are starting points\nthat host create and host set template= copy in."
 	if len(changed) > 0 {
-		nimble.Say("templates are copied into the host files now: " + strings.Join(changed, ", ") + " — each holds its own tools and shell from here on")
+		cli.Say("templates are copied into the host files now: " + strings.Join(changed, ", ") + " — each holds its own tools and shell from here on")
 		msg += "\n\nCopied into: " + strings.Join(changed, ", ")
 	}
 	return nimble.Record(msg, "hosts", "nimble.yaml")

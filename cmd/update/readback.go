@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/push"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -25,7 +26,7 @@ func SendConfig(h string) error {
 	if err := ReadBack(h); err != nil {
 		return err
 	}
-	return nimble.Wait("send its config snapshot", func() error { return remote.SendSnapshot(h) })
+	return cli.Wait("send its config snapshot", func() error { return remote.SendSnapshot(h) })
 }
 
 // ReadBack takes what was changed on host h since its last snapshot into the config repo:
@@ -38,7 +39,7 @@ func ReadBack(h string) error {
 	}
 	var sent, now []byte
 	var log []string
-	err := nimble.Wait("look for changes made on "+h, func() (err error) {
+	err := cli.Wait("look for changes made on "+h, func() (err error) {
 		sent, now, log, err = remote.FetchChanges(h)
 		return err
 	})
@@ -55,7 +56,7 @@ func ReadBack(h string) error {
 // says whether it can (tests replace both).
 var (
 	resolve     = push.Resolve
-	interactive = nimble.Interactive
+	interactive = cli.Interactive
 )
 
 // mergeBack merges host h's file as changed there (now; sent is the base) into the config
@@ -68,7 +69,7 @@ func mergeBack(h string, sent, now []byte, log []string) error {
 	if err != nil {
 		return fmt.Errorf("%s was changed on %s, but it is gone here: %w", rel, h, err)
 	}
-	nimble.Step(rel + " was changed on " + h + " — merge it into the config repo")
+	cli.Step(rel + " was changed on " + h + " — merge it into the config repo")
 	for _, l := range log {
 		fmt.Println("  " + l)
 	}
@@ -107,10 +108,10 @@ func mergeBack(h string, sent, now []byte, log []string) error {
 	}
 	if conflicts > 0 || len(problems) > 0 {
 		if conflicts > 0 {
-			nimble.Warn(rel + " was changed here and on " + h + " in the same place")
+			cli.Warn(rel + " was changed here and on " + h + " in the same place")
 		}
 		for _, p := range problems {
-			nimble.Warn(p)
+			cli.Warn(p)
 		}
 		if !interactive() {
 			undo()
@@ -118,8 +119,8 @@ func mergeBack(h string, sent, now []byte, log []string) error {
 		}
 		if err := resolve(nimble.Repo(), []string{rel}); err != nil {
 			undo()
-			if errors.Is(err, nimble.ErrCancelled) {
-				nimble.Say("stopped — " + rel + " is as it was here, and " + h + " keeps its change: nimble update " + h + " merges it again")
+			if errors.Is(err, cli.ErrCancelled) {
+				cli.Say("stopped — " + rel + " is as it was here, and " + h + " keeps its change: nimble update " + h + " merges it again")
 			}
 			return err
 		}

@@ -5,7 +5,7 @@ import (
 	"runtime"
 
 	"github.com/MakeNowJust/heredoc"
-	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
@@ -28,11 +28,11 @@ func newPQCheck() *cobra.Command {
 			if runtime.GOOS != "darwin" {
 				return errors.New("the enclave helper needs a Mac with macOS 26 or later")
 			}
-			nimble.Say("check the enclave helper of the post-quantum ssh key (" + seal.CompositeType + ")")
-			if err := seal.CheckHelper(seal.HelperFolder(), nimble.Step); err != nil {
+			cli.Say("check the enclave helper of the post-quantum ssh key (" + seal.CompositeType + ")")
+			if err := seal.CheckHelper(seal.HelperFolder(), cli.Step); err != nil {
 				return err
 			}
-			nimble.Say("the enclave helper works on this Mac — nothing was kept")
+			cli.Say("the enclave helper works on this Mac — nothing was kept")
 			return nil
 		},
 	}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -83,7 +84,7 @@ func addEtcShells(shell string) error {
 }
 
 func chsh(shell string) error {
-	nimble.Say("login shell: " + nimble.LoginShell() + " → " + shell)
+	cli.Say("login shell: " + nimble.LoginShell() + " → " + shell)
 	if nimble.IsDebian() {
 		return nimble.AsRoot(nimble.Cmd{Name: "chsh", Args: []string{"-s", shell, nimble.CurrentUser()}})
 	}
@@ -145,7 +146,7 @@ func LoginShell(want string) error {
 		// bash-completion, which minimal images lack (git, ssh, systemctl, … complete with it).
 		// Only where sudo works: apply runs as the user, and a missing completion mustn't stop it.
 		if _, err := nimble.AptInstall("bash-completion"); err != nil {
-			nimble.Warn("bash-completion not installed (" + err.Error() + ") — sudo apt install bash-completion")
+			cli.Warn("bash-completion not installed (" + err.Error() + ") — sudo apt install bash-completion")
 		}
 		if want == "bash" && strings.HasSuffix(cur, "/bash") {
 			return nil

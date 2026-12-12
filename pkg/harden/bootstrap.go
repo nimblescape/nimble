@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -26,7 +27,7 @@ func Bootstrap(userName, keysFile, binary string) error {
 		return err
 	}
 	if _, err := user.Lookup(userName); err != nil {
-		nimble.Say("create user " + userName)
+		cli.Say("create user " + userName)
 		if err := (nimble.Cmd{Name: "adduser", Args: []string{"--disabled-password", "--gecos", "", userName}, Quiet: true}).Do(); err != nil {
 			return err
 		}
@@ -36,13 +37,13 @@ func Bootstrap(userName, keysFile, binary string) error {
 		return err
 	}
 	if nimble.Field(nimble.Output("passwd", "-S", userName), 1) != "P" {
-		nimble.Say("set a password for " + userName + " — sudo asks for it until Touch ID works, and it stays the fallback")
+		cli.Say("set a password for " + userName + " — sudo asks for it until Touch ID works, and it stays the fallback")
 		if err := nimble.Run("passwd", userName); err != nil {
 			return err
 		}
 	}
 	if !inGroup(userName, "sudo") {
-		nimble.Say("add " + userName + " to group sudo")
+		cli.Say("add " + userName + " to group sudo")
 		if err := (nimble.Cmd{Name: "usermod", Args: []string{"-aG", "sudo", userName}}).Do(); err != nil {
 			return err
 		}
@@ -76,6 +77,6 @@ func Bootstrap(userName, keysFile, binary string) error {
 	if err := os.Chown(filepath.Join(bin, "nimble"), uid, gid); err != nil {
 		return err
 	}
-	nimble.Say(fmt.Sprintf("nimble → %s/nimble", bin))
+	cli.Say(fmt.Sprintf("nimble → %s/nimble", bin))
 	return nil
 }

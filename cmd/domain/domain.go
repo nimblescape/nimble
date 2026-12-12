@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -26,7 +27,7 @@ func NewCmdDomain() *cobra.Command {
 	create := &cobra.Command{
 		Use: "create <name>", Short: "Add a domain", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "domain name", nil)
+			name, err := cli.Arg(args, 0, "domain name", nil)
 			if err != nil {
 				return err
 			}
@@ -39,11 +40,11 @@ func NewCmdDomain() *cobra.Command {
 			if err := config.AddDomain(name, label); err != nil {
 				return err
 			}
-			nimble.Say("domain " + name + " (daily key label " + label + ")")
+			cli.Say("domain " + name + " (daily key label " + label + ")")
 			if err := nimble.Record("domains: add "+name, "nimble.yaml"); err != nil {
 				return err
 			}
-			nimble.Step("its daily key on this Mac: nimble key enclave " + name)
+			cli.Step("its daily key on this Mac: nimble key enclave " + name)
 			return nil
 		},
 	}
@@ -60,7 +61,7 @@ func NewCmdDomain() *cobra.Command {
 				if i == 0 {
 					def = " (default)"
 				}
-				fmt.Printf("%s%s — daily key label %q, %d trusted key(s)\n", nimble.Bold(d.Name), def, d.Label, len(keys.Trusted(d)))
+				fmt.Printf("%s%s — daily key label %q, %d trusted key(s)\n", cli.Bold(d.Name), def, d.Label, len(keys.Trusted(d)))
 			}
 			return nil
 		},

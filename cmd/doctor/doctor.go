@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/harden"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -44,10 +45,10 @@ func local() error {
 	if err != nil {
 		return err
 	}
-	r := &nimble.Report{}
+	r := &cli.Report{}
 	h := nimble.Home()
 
-	nimble.Header("Config repo")
+	cli.Header("Config repo")
 	if errs := config.Validate(setup.KnownTools()); len(errs) == 0 {
 		r.OK("YAML files", "valid")
 	} else {
@@ -56,7 +57,7 @@ func local() error {
 		}
 	}
 
-	nimble.Header("Shell")
+	cli.Header("Shell")
 	r.OK("login shell", nimble.LoginShell())
 	var hp *config.Host
 	if self, ok := hosts.Self(""); ok {
@@ -82,7 +83,7 @@ func local() error {
 		}
 	}
 
-	nimble.Header("Linked config")
+	cli.Header("Linked config")
 	for _, l := range c.Links {
 		if l.OS != "" && l.OS != config.OS() {
 			continue
@@ -98,7 +99,7 @@ func local() error {
 			r.Bad("~/"+l.To, "missing — nimble apply")
 		}
 	}
-	nimble.Header("Git")
+	cli.Header("Git")
 	if email := nimble.Output("git", "config", "--get", "user.email"); email != "" {
 		r.OK("identity", nimble.Output("git", "config", "--get", "user.name")+" <"+email+">")
 	} else {
@@ -114,8 +115,8 @@ func local() error {
 	return r.Done("see the hints above")
 }
 
-func mac(r *nimble.Report, c *config.Config) {
-	nimble.Header("Workstation")
+func mac(r *cli.Report, c *config.Config) {
+	cli.Header("Workstation")
 	labels := map[string]bool{}
 	for _, d := range c.Domains {
 		labels[d.Label] = true
@@ -184,7 +185,7 @@ func mac(r *nimble.Report, c *config.Config) {
 	}
 }
 
-func debian(r *nimble.Report) {
+func debian(r *cli.Report) {
 	u := nimble.CurrentUser()
 	level := "full"
 	allowed := map[string]bool{u: true}
@@ -194,7 +195,7 @@ func debian(r *nimble.Report) {
 			allowed[a] = true
 		}
 	}
-	nimble.Header("Host hardening (" + level + ")")
+	cli.Header("Host hardening (" + level + ")")
 	if level == "sudo" {
 		debianSudo(r, u)
 		return
@@ -256,7 +257,7 @@ func debian(r *nimble.Report) {
 }
 
 // pamRssh checks that the module is installed and sudo's PAM file has an active line for it.
-func pamRssh(r *nimble.Report) {
+func pamRssh(r *cli.Report) {
 	mods, _ := filepath.Glob("/usr/lib/*/security/libpam_rssh.so")
 	if len(mods) == 0 {
 		mods, _ = filepath.Glob("/lib/*/security/libpam_rssh.so")
@@ -269,7 +270,7 @@ func pamRssh(r *nimble.Report) {
 }
 
 // debianSudo checks a host hardened at level sudo: only sudo with the hardware key.
-func debianSudo(r *nimble.Report, u string) {
+func debianSudo(r *cli.Report, u string) {
 	pamRssh(r)
 	if nimble.Exists("/etc/security/authorized_keys/" + u + ".keys") {
 		r.OK("sudo keys", "/etc/security/authorized_keys/"+u+".keys")

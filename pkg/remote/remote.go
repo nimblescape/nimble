@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
@@ -140,7 +141,7 @@ func Trusted(h config.Host) ([]string, error) {
 // `nimble bootstrap` as root, which creates the admin user and authorizes the keys.
 // Nothing is locked down here.
 func Bootstrap(h config.Host) error {
-	initial := nimble.Ask("First login to "+h.Address+": which user?", "root")
+	initial := cli.Ask("First login to "+h.Address+": which user?", "root")
 	target := initial + "@" + h.Address
 	tmp, err := os.MkdirTemp("", "nimble-boot")
 	if err != nil {
@@ -156,7 +157,7 @@ func Bootstrap(h config.Host) error {
 	if h.Jump != "" {
 		via = " through " + h.Jump
 	}
-	nimble.Step("log in to " + target + via + " (password)")
+	cli.Step("log in to " + target + via + " (password)")
 	if err := nimble.Run("ssh", ssh("-o", "ControlMaster=yes", "-o", "ControlPersist=300", "-fN", target)...); err != nil {
 		return err
 	}
@@ -182,7 +183,7 @@ func Bootstrap(h config.Host) error {
 	if err := upload([]byte(strings.Join(trusted, "\n")+"\n"), "/tmp/nimble-keys"); err != nil {
 		return err
 	}
-	nimble.Step("bootstrap as root: sudo, admin user " + h.AdminUser() + ", trusted keys, nimble")
+	cli.Step("bootstrap as root: sudo, admin user " + h.AdminUser() + ", trusted keys, nimble")
 	run := `boot="/tmp/nimble-bootstrap bootstrap --user ` + h.AdminUser() + ` --keys /tmp/nimble-keys --binary /tmp/nimble-bootstrap"
 if [ "$(id -u)" = 0 ]; then $boot; elif command -v sudo >/dev/null; then sudo $boot; else echo "neither root nor sudo" >&2; false; fi
 rc=$?; rm -f /tmp/nimble-bootstrap /tmp/nimble-keys; exit $rc`

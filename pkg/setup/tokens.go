@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 )
@@ -126,7 +127,7 @@ func TokenShims() error {
 	for cmd, body := range want {
 		p := filepath.Join(dir, cmd)
 		if nimble.Exists(p) && !isShim(p) {
-			nimble.Warn("~/.local/bin/" + cmd + " is a program of its own: it doesn't get its sealed token (nimble token run … -- " + cmd + " does)")
+			cli.Warn("~/.local/bin/" + cmd + " is a program of its own: it doesn't get its sealed token (nimble token run … -- " + cmd + " does)")
 			continue
 		}
 		if nimble.ReadTrim(p) == strings.TrimSpace(body) {
@@ -138,14 +139,14 @@ func TokenShims() error {
 		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
 			return err
 		}
-		nimble.Say(cmd + " runs with its sealed token everywhere: ~/.local/bin/" + cmd)
+		cli.Say(cmd + " runs with its sealed token everywhere: ~/.local/bin/" + cmd)
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
 		if _, keep := want[e.Name()]; !keep && e.Type().IsRegular() && isShim(p) {
 			if err := os.Remove(p); err == nil {
-				nimble.Say("~/.local/bin/" + e.Name() + " removed: no sealed token for it any more")
+				cli.Say("~/.local/bin/" + e.Name() + " removed: no sealed token for it any more")
 			}
 		}
 	}
@@ -203,10 +204,10 @@ func clearPlainGhLogin(ts []*seal.Token) {
 		cmd := exec.Command("gh", "auth", "logout", "--hostname", "github.com")
 		cmd.Env = append(withoutEnv("GH_TOKEN", "GITHUB_TOKEN"), "GH_PROMPT_DISABLED=1")
 		if err := cmd.Run(); err != nil {
-			nimble.Warn("gh: its login is a token in clear text in ~/.config/gh/hosts.yml, and gh auth logout failed: " + err.Error())
+			cli.Warn("gh: its login is a token in clear text in ~/.config/gh/hosts.yml, and gh auth logout failed: " + err.Error())
 			return
 		}
-		nimble.Say("gh: logged out of github.com here — its token was in clear text; gh takes the sealed token " + sealed + " now")
+		cli.Say("gh: logged out of github.com here — its token was in clear text; gh takes the sealed token " + sealed + " now")
 	}
 }
 
@@ -274,12 +275,12 @@ func GitHelpers() error {
 		if _, err := git("--add", key, gitHelper(name)); err != nil {
 			return err
 		}
-		nimble.Say("git takes https://" + host + " passwords from the sealed token " + name + " (~/.gitconfig)")
+		cli.Say("git takes https://" + host + " passwords from the sealed token " + name + " (~/.gitconfig)")
 	}
 	for host := range have {
 		if _, ok := want[host]; !ok {
 			_, _ = git("--unset-all", "credential.https://"+host+".helper")
-			nimble.Say("git: no sealed token for https://" + host + " any more — nimble's credential helper removed")
+			cli.Say("git: no sealed token for https://" + host + " any more — nimble's credential helper removed")
 		}
 	}
 	return nil

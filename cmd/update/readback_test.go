@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -95,7 +96,7 @@ func TestMergeBackClash(t *testing.T) {
 
 	// without a terminal: nothing changes here, and the error keeps the snapshot from going out
 	interactive = func() bool { return false }
-	t.Cleanup(func() { interactive, resolve = nimble.Interactive, nil })
+	t.Cleanup(func() { interactive, resolve = cli.Interactive, nil })
 	if err := mergeBack("swan", []byte(sent), []byte(now), log); err == nil || !strings.Contains(err.Error(), "swan keeps its change") {
 		t.Fatalf("err %v", err)
 	}
@@ -121,12 +122,12 @@ func TestMergeBackClash(t *testing.T) {
 
 	// stopped in the editor: as it was here
 	before := hostFile(t, repo)
-	resolve = func(string, []string) error { return nimble.ErrCancelled }
+	resolve = func(string, []string) error { return cli.ErrCancelled }
 	if err := mergeBack("swan", []byte(before), []byte(strings.Replace(before, "rust, ", "", 1)+"shell: zsh\n"), nil); err != nil {
 		t.Fatalf("a clean merge must not ask: %v", err)
 	}
 	after := hostFile(t, repo)
-	if err := mergeBack("swan", []byte(before), []byte(strings.Replace(before, "[go, rust, docker]", "[go]", 1)), nil); err != nimble.ErrCancelled {
+	if err := mergeBack("swan", []byte(before), []byte(strings.Replace(before, "[go, rust, docker]", "[go]", 1)), nil); err != cli.ErrCancelled {
 		t.Fatalf("err %v", err)
 	}
 	if hostFile(t, repo) != after {
@@ -185,7 +186,7 @@ func TestMergeBackInvalid(t *testing.T) {
 	repo := scratch(t, sent)
 	now := "address: swan.example.com\nuser: debian\ntools: [go, nosuchtool]\nservices: []\n"
 	interactive = func() bool { return false }
-	t.Cleanup(func() { interactive = nimble.Interactive })
+	t.Cleanup(func() { interactive = cli.Interactive })
 	if err := mergeBack("swan", []byte(sent), []byte(now), nil); err == nil {
 		t.Fatal("an invalid host file was taken")
 	}

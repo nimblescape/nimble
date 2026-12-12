@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/releases"
 	"github.com/nimblescape/nimble/pkg/setup"
@@ -112,7 +113,7 @@ func upgrade() error {
 	}
 	if err == nil && setup.Darwin() { // nimble agent goes on with the new nimble
 		if aerr := setup.AgentService(true); aerr != nil {
-			nimble.Warn("nimble agent: " + aerr.Error())
+			cli.Warn("nimble agent: " + aerr.Error())
 		}
 	}
 	return err
@@ -133,9 +134,9 @@ func AutoUpgrade() {
 	if releases.NewestCompatible(nimble.Version, []string{newest}, "major") != newest {
 		return // up to date, or not a release build
 	}
-	nimble.Step("upgrade nimble " + nimble.Version + " → " + newest)
+	cli.Step("upgrade nimble " + nimble.Version + " → " + newest)
 	if err := upgrade(); err != nil {
-		nimble.Warn("nimble upgrade: " + err.Error())
+		cli.Warn("nimble upgrade: " + err.Error())
 	}
 }
 
@@ -163,7 +164,7 @@ func installRelease() error {
 	}
 	defer os.RemoveAll(tmp)
 	tgz, sumFile := filepath.Join(tmp, want), filepath.Join(tmp, "checksums.txt")
-	if err := nimble.Wait("download nimble "+r.Tag+" (checksum checked)", func() error {
+	if err := cli.Wait("download nimble "+r.Tag+" (checksum checked)", func() error {
 		if err := nimble.Download(asset, tgz); err != nil {
 			return err
 		}
@@ -188,6 +189,6 @@ func installRelease() error {
 	if err := os.Rename(exe+".new", exe); err != nil {
 		return err
 	}
-	nimble.Say("nimble " + r.Tag + " → " + nimble.Tilde(exe))
+	cli.Say("nimble " + r.Tag + " → " + nimble.Tilde(exe))
 	return nil
 }

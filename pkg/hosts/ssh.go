@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
@@ -35,12 +36,12 @@ func UseYubiKey() error {
 	}
 	backup.dir = dir
 	for keys.Plugged() == 0 { // ykman sees none: say so before ssh-keygen asks for a PIN
-		if !nimble.Interactive() {
+		if !cli.Interactive() {
 			return errors.New("no YubiKey is plugged in")
 		}
-		nimble.Pause("No YubiKey found — plug in a registered backup")
+		cli.Pause("No YubiKey found — plug in a registered backup")
 	}
-	nimble.Step("YubiKey: enter its PIN (and touch it when it blinks)")
+	cli.Step("YubiKey: enter its PIN (and touch it when it blinks)")
 	handles, err := keys.BackupHandles(keygen, dir)
 	if err != nil {
 		return err
@@ -58,7 +59,7 @@ func UseYubiKey() error {
 	}
 	backup.ssh = ssh
 	backup.opts = []string{"-F", file}
-	nimble.Step("using the YubiKey " + k.Name + ": ssh asks for its PIN and a touch for each host; sudo there asks for the admin's password")
+	cli.Step("using the YubiKey " + k.Name + ": ssh asks for its PIN and a touch for each host; sudo there asks for the admin's password")
 	return nil
 }
 

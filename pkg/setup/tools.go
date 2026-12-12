@@ -3,12 +3,14 @@ package setup
 import (
 	"errors"
 	"fmt"
-	"github.com/nimblescape/nimble/pkg/releases"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/nimblescape/nimble/cli"
+	"github.com/nimblescape/nimble/pkg/releases"
 
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -96,7 +98,7 @@ var Catalog = []Tool{
 			}
 			return brew("iterm2", true)
 		}, func(*config.Pins) error {
-			nimble.Say("note: iterm2 is a macOS app — skipped here")
+			cli.Say("note: iterm2 is a macOS app — skipped here")
 			return nil
 		}),
 		Remove: either0(brewRemove("iterm2", true), func() error { return nil })},
@@ -204,7 +206,7 @@ func InstallTools(names []string) error {
 	for _, t := range Catalog {
 		if want[t.Name] {
 			if err := t.Install(p); err != nil {
-				nimble.Warn(t.Name + ": " + err.Error())
+				cli.Warn(t.Name + ": " + err.Error())
 				failed = append(failed, t.Name)
 			}
 		}
@@ -245,10 +247,10 @@ func needBrew() error {
 	if _, err := exec.LookPath("brew"); err == nil {
 		return nil
 	}
-	if !nimble.Interactive() {
+	if !cli.Interactive() {
 		return errors.New("Homebrew isn't installed — install it (https://brew.sh), then nimble update")
 	}
-	nimble.Step("Homebrew isn't installed: its official installer (brew.sh) runs now and asks for your password")
+	cli.Step("Homebrew isn't installed: its official installer (brew.sh) runs now and asks for your password")
 	tmp, err := os.CreateTemp("", "homebrew-install-*.sh")
 	if err != nil {
 		return err
@@ -292,7 +294,7 @@ func brew(name string, cask bool) error {
 	if exec.Command("brew", "list", kind, name).Run() == nil {
 		return nil
 	}
-	return nimble.Wait("brew install "+kind+" "+name, nimble.Cmd{Name: "brew", Args: []string{"install", kind, name}, Env: []string{"HOMEBREW_NO_ENV_HINTS=1"}}.Do)
+	return cli.Wait("brew install "+kind+" "+name, nimble.Cmd{Name: "brew", Args: []string{"install", kind, name}, Env: []string{"HOMEBREW_NO_ENV_HINTS=1"}}.Do)
 }
 
 func brewFormula(name string) func(*config.Pins) error {
@@ -411,7 +413,7 @@ func vendorCodename(repo string) (string, error) {
 	for _, c := range codenameCandidates(distro, codename) {
 		if nimble.URLExists(base+c+"/Release") || nimble.URLExists(base+c+"/InRelease") {
 			if c != codename {
-				nimble.Warn(fmt.Sprintf("%s has no packages for %s yet — using %s's", base, nimble.DistroName(), c))
+				cli.Warn(fmt.Sprintf("%s has no packages for %s yet — using %s's", base, nimble.DistroName(), c))
 			}
 			return c, nil
 		}
@@ -487,7 +489,7 @@ func limaRelease() error {
 	}
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 	url := fmt.Sprintf("https://github.com/lima-vm/lima/releases/download/%s/lima-%s-Linux-%s.tar.gz", tag, strings.TrimPrefix(tag, "v"), arch)
-	return nimble.Wait("lima "+tag+" → ~/.local", func() error {
+	return cli.Wait("lima "+tag+" → ~/.local", func() error {
 		tmp, err := os.MkdirTemp("", "nimble-lima")
 		if err != nil {
 			return err
@@ -525,7 +527,7 @@ func taskRelease() error {
 	if err != nil {
 		return err
 	}
-	return nimble.Wait("task "+tag+" → ~/.local/bin", func() error {
+	return cli.Wait("task "+tag+" → ~/.local/bin", func() error {
 		return installFromTarball(fmt.Sprintf("https://github.com/go-task/task/releases/download/%s/task_linux_%s.tar.gz", tag, runtime.GOARCH), 0, "task")
 	})
 }
@@ -535,7 +537,7 @@ func npmPackage(pkg, bin string) func(*config.Pins) error {
 		if nimble.Exists(filepath.Join(nodeBin(p), bin)) {
 			return nil
 		}
-		return nimble.Wait("npm install -g "+pkg, nimble.Cmd{Name: filepath.Join(nodeBin(p), "npm"), Env: npmEnv(p),
+		return cli.Wait("npm install -g "+pkg, nimble.Cmd{Name: filepath.Join(nodeBin(p), "npm"), Env: npmEnv(p),
 			Args: []string{"install", "-g", "--no-fund", "--no-audit", "--loglevel=error", pkg}}.Do)
 	}
 }
@@ -545,7 +547,7 @@ func claudeCode(*config.Pins) error {
 	if _, err := exec.LookPath("claude"); err == nil {
 		return nil
 	}
-	return nimble.Wait("Claude Code (claude.ai/install.sh)", func() error {
+	return cli.Wait("Claude Code (claude.ai/install.sh)", func() error {
 		tmp, err := os.CreateTemp("", "claude-install-*.sh")
 		if err != nil {
 			return err
@@ -569,7 +571,7 @@ func firebaseUpdate(p *config.Pins) error {
 	if err != nil || newest == "" || nimble.Output(filepath.Join(nodeBin(p), "firebase"), "--version") == newest {
 		return nil
 	}
-	return nimble.Wait("npm install -g firebase-tools@"+newest, nimble.Cmd{Name: npm, Env: npmEnv(p), Args: []string{"install", "-g", "--no-fund", "--no-audit", "--loglevel=error", "firebase-tools@" + newest}}.Do)
+	return cli.Wait("npm install -g firebase-tools@"+newest, nimble.Cmd{Name: npm, Env: npmEnv(p), Args: []string{"install", "-g", "--no-fund", "--no-audit", "--loglevel=error", "firebase-tools@" + newest}}.Do)
 }
 
 // UpdateTools runs the own update of each wanted tool that stays current (nimble update);
@@ -583,7 +585,7 @@ func UpdateTools(names []string) {
 		for _, n := range names {
 			if t.Name == n && t.Update != nil && t.Installed() {
 				if err := t.Update(p); err != nil {
-					nimble.Warn(t.Name + " update: " + err.Error())
+					cli.Warn(t.Name + " update: " + err.Error())
 				}
 			}
 		}
