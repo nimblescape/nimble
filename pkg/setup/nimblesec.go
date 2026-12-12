@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -21,10 +22,13 @@ import (
 // needs access to the repository: gh's login (gh auth login), else git's own credentials.
 //
 // Every command of nimblesec but farm create reads a farm configuration, a repository of its
-// own, from -farm or NIMBLESEC_FARM. With nimblesecFarm in nimble.yaml (owner/name), nimble
+// own, from --farm or NIMBLESEC_FARM. With nimblesecFarm in nimble.yaml (owner/name), nimble
 // keeps a shallow clone of it in ~/.nimble/cache/src/nimblesec-farm, and the dotfiles point
 // NIMBLESEC_FARM there unless it is set already (see farmEnv). The clone is a copy to read:
 // the farm changes in a checkout of its own, which NIMBLESEC_FARM in local.sh can name.
+//
+// After each build, nimble writes the shell completion of nimblesec where zsh and bash find
+// it with no line in the config repo (see nimblesecCompletion).
 
 const nimblesecRepo = "nimblescape/nimbleSEC"
 
@@ -47,6 +51,8 @@ func nimblesecInstall(*config.Pins) error {
 		if err := nimblesecBuild(); err != nil {
 			return err
 		}
+	} else if nimblesecCompletionMissing() {
+		nimblesecCompletion()
 	}
 	farmSync(nimblesecFarm(), false)
 	return nil
@@ -61,6 +67,9 @@ func nimblesecUpdate(*config.Pins) error {
 		return err
 	}
 	if before != "" && before == nimblesecHead() && nimblesecInstalled() {
+		if nimblesecCompletionMissing() {
+			nimblesecCompletion()
+		}
 		return nil
 	}
 	return nimblesecBuild()
@@ -69,6 +78,11 @@ func nimblesecUpdate(*config.Pins) error {
 func nimblesecRemove() error {
 	if err := os.Remove(nimblesecBin()); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	for _, c := range nimblesecCompletions() {
+		if err := os.Remove(c.path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	if err := os.RemoveAll(nimblesecFarmSrc()); err != nil {
 		return err
@@ -88,7 +102,7 @@ func nimblesecFarm() string {
 // farmSync makes the farm's clone match nimblesecFarm: cloned when missing, cloned anew when
 // it is of another repository, removed when nimble.yaml names none. With update, it also
 // takes the newest commit of main, unless the clone has changes of its own: nimble never
-// throws away a change. A failure is a warning: nimblesec still runs with -farm.
+// throws away a change. A failure is a warning: nimblesec still runs with --farm.
 func farmSync(repo string, update bool) {
 	src := nimblesecFarmSrc()
 	cloned := nimble.Exists(filepath.Join(src, ".git"))
@@ -203,5 +217,67 @@ func nimblesecBuild() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, bin)
+	if err := os.Rename(tmp, bin); err != nil {
+		return err
+	}
+	nimblesecCompletion()
+	return nil
+}
+
+// completionFile is one completion script of nimblesec: the shell, the first bytes of a
+// valid script and the file the shell reads.
+type completionFile struct{ shell, head, path string }
+
+// nimblesecCompletions are the files the shells read without a line in the config repo:
+//   - zsh: _nimblesec in ~/.nimble/cache/zsh, which shell/zsh/50-completion.zsh puts on
+//     fpath. compinit makes its dump again when the count of files on fpath changes.
+//   - bash: nimblesec in the user folder of bash-completion,
+//     ${XDG_DATA_HOME:-~/.local/share}/bash-completion/completions, which bash-completion
+//     loads the first time nimblesec is completed.
+func nimblesecCompletions() []completionFile {
+	data := os.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		data = filepath.Join(nimble.Home(), ".local", "share")
+	}
+	return []completionFile{
+		{"zsh", "#compdef nimblesec", nimble.CacheDir("zsh", "_nimblesec")},
+		{"bash", "# bash completion", filepath.Join(data, "bash-completion", "completions", "nimblesec")},
+	}
+}
+
+func nimblesecCompletionMissing() bool {
+	for _, c := range nimblesecCompletions() {
+		if !nimble.Exists(c.path) {
+			return true
+		}
+	}
+	return false
+}
+
+// nimblesecCompletion writes the completion scripts that nimblesec prints
+// (nimblesec completion zsh|bash). The scripts only call nimblesec __complete, so the
+// machines and hosts that a Tab offers always come from the current farm. A nimblesec
+// without the command completion is a warning, and its old scripts go.
+func nimblesecCompletion() {
+	for _, c := range nimblesecCompletions() {
+		out, err := exec.Command(nimblesecBin(), "completion", c.shell).Output()
+		if err == nil && !bytes.HasPrefix(out, []byte(c.head)) {
+			err = errors.New("its output is not a " + c.shell + " completion script")
+		}
+		if err != nil {
+			cli.Warn("nimblesec: no " + c.shell + " completion (" + err.Error() + ")")
+			_ = os.Remove(c.path)
+			continue
+		}
+		if cur, err := os.ReadFile(c.path); err == nil && bytes.Equal(cur, out) {
+			continue
+		}
+		err = os.MkdirAll(filepath.Dir(c.path), 0o755)
+		if err == nil {
+			err = os.WriteFile(c.path, out, 0o644)
+		}
+		if err != nil {
+			cli.Warn("nimblesec: " + c.shell + " completion: " + err.Error())
+		}
+	}
 }

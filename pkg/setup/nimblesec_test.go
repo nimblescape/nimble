@@ -155,6 +155,9 @@ func TestNimblesec(t *testing.T) {
 	if !strings.Contains(string(out), "machine") {
 		t.Errorf("nimblesec help:\n%s", out)
 	}
+	if nimblesecCompletionMissing() {
+		t.Error("no completion scripts after the build")
+	}
 
 	// no new commit on main: fetched, but not built again
 	before, _ := os.Stat(nimblesecBin())
@@ -171,5 +174,91 @@ func TestNimblesec(t *testing.T) {
 	}
 	if _, err := os.Stat(nimblesecSrc()); nimblesecInstalled() || err == nil {
 		t.Error("left behind after remove")
+	}
+	for _, c := range nimblesecCompletions() {
+		if nimble.Exists(c.path) {
+			t.Errorf("%s left behind after remove", c.path)
+		}
+	}
+}
+
+// TestNimblesecCompletion writes the completion scripts of a stand-in nimblesec: zsh's file
+// in the cache on fpath and bash's file in the user folder of bash-completion, rewritten
+// when the output changes, written again when one is missing, and removed when nimblesec
+// has no command completion.
+func TestNimblesecCompletion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NIMBLE_HOME", filepath.Join(home, ".nimble"))
+	t.Setenv("XDG_DATA_HOME", "")
+	fake := func(script string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(nimblesecBin()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(nimblesecBin(), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		b, _ := os.ReadFile(path)
+		return string(b)
+	}
+	zsh := filepath.Join(home, ".nimble", "cache", "zsh", "_nimblesec")
+	bash := filepath.Join(home, ".local", "share", "bash-completion", "completions", "nimblesec")
+
+	fake(`case "$1 $2" in
+"completion zsh") echo "#compdef nimblesec"; echo "v1" ;;
+"completion bash") echo "# bash completion V2 for nimblesec"; echo "v1" ;;
+*) exit 2 ;;
+esac
+`)
+	if !nimblesecCompletionMissing() {
+		t.Fatal("no scripts yet, but none missing")
+	}
+	nimblesecCompletion()
+	if got := read(zsh); got != "#compdef nimblesec\nv1\n" {
+		t.Errorf("zsh script: %q", got)
+	}
+	if got := read(bash); got != "# bash completion V2 for nimblesec\nv1\n" {
+		t.Errorf("bash script: %q", got)
+	}
+	if nimblesecCompletionMissing() {
+		t.Error("written, but missing")
+	}
+
+	// a new nimblesec: new output, new files; a missing file comes back
+	fake(`case "$2" in
+zsh) echo "#compdef nimblesec"; echo "v2" ;;
+bash) echo "# bash completion V2 for nimblesec"; echo "v2" ;;
+esac
+`)
+	if err := os.Remove(bash); err != nil {
+		t.Fatal(err)
+	}
+	nimblesecCompletion()
+	if !strings.HasSuffix(read(zsh), "v2\n") || !strings.HasSuffix(read(bash), "v2\n") {
+		t.Errorf("not rewritten: %q %q", read(zsh), read(bash))
+	}
+
+	// XDG_DATA_HOME moves bash's file
+	data := filepath.Join(home, "data")
+	t.Setenv("XDG_DATA_HOME", data)
+	nimblesecCompletion()
+	if !nimble.Exists(filepath.Join(data, "bash-completion", "completions", "nimblesec")) {
+		t.Error("XDG_DATA_HOME not used")
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+
+	// a nimblesec without the command completion, or with other output: no scripts
+	fake("echo 'unknown command' >&2\nexit 2\n")
+	nimblesecCompletion()
+	if nimble.Exists(zsh) || nimble.Exists(bash) {
+		t.Error("old scripts kept for a nimblesec without completion")
+	}
+	fake("echo usage\n")
+	nimblesecCompletion()
+	if nimble.Exists(zsh) || nimble.Exists(bash) {
+		t.Error("wrote output that is no completion script")
 	}
 }
