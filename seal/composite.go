@@ -160,3 +160,13 @@ func canonicalMpint(b []byte) bool {
 	}
 	return true
 }
+
+// mpint is the ssh encoding of a non-negative integer: big-endian, a leading zero byte when
+// the high bit is set, nothing for zero.
+func mpint(n *big.Int) []byte {
+	b := n.Bytes()
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		b = append([]byte{0}, b...)
+	}
+	return b
+}
