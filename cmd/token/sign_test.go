@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/seal"
 )
 
@@ -322,5 +323,30 @@ func TestSignForPQ(t *testing.T) {
 	failing.sign = func([]byte, []byte, string) ([]byte, error) { return nil, fmt.Errorf("Touch ID cancelled") }
 	if a := signFor(req, "ssh to swan", func(string) {}, failing); len(a) != 1 || a[0] != agentFailure {
 		t.Errorf("a cancelled Touch ID answered %x", a)
+	}
+}
+
+// The agent signs with a YubiKey's post-quantum key where it lists one (Linux, a terminal),
+// and lists it after this machine's keys with the comment of its public key.
+func TestYubiKeySigner(t *testing.T) {
+	t.Setenv("NIMBLE_HOME", t.TempDir())
+	k := newSoftPQ(t)
+	rec := keys.YubiKeyPQ{Name: "safe", Key: seal.YubiKeyPQ{MLDSAPublic: k.key.MLDSA, P384Public: k.key.P384}}
+	list := yubikeyPQs
+	defer func() { yubikeyPQs = list }()
+	yubikeyPQs = func() []keys.YubiKeyPQ { return nil }
+	if agentSigner.has(k.key.Blob()) || len(yubikeyIdentities()) != 0 {
+		t.Fatal("a YubiKey key without a terminal")
+	}
+	yubikeyPQs = func() []keys.YubiKeyPQ { return []keys.YubiKeyPQ{rec} }
+	if !agentSigner.has(k.key.Blob()) || !yubikeySigner.has(k.key.Blob()) {
+		t.Fatal("the agent doesn't take the YubiKey's key")
+	}
+	if agentSigner.has(newSoftPQ(t).key.Blob()) {
+		t.Fatal("the agent takes a key that is neither this machine's nor a YubiKey's")
+	}
+	ids := yubikeyIdentities()
+	if len(ids) != 1 || !bytes.Equal(ids[0].Blob, k.key.Blob()) || ids[0].Comment != "yubikey-safe" {
+		t.Fatalf("identities %+v", ids)
 	}
 }
