@@ -110,8 +110,9 @@ func SendBinary(host string) error {
 		`mkdir -p ~/.local/bin && cat >~/.local/bin/nimble.new && chmod 755 ~/.local/bin/nimble.new && mv ~/.local/bin/nimble.new ~/.local/bin/nimble`)
 }
 
-// Trusted returns the authorized_keys lines for a host (its domain's keys + backups, and
-// its post-quantum keys).
+// Trusted returns the candidate authorized_keys lines for a host: its domain's keys, the
+// backups and its post-quantum keys. nimble bootstrap on the host keeps only those of the
+// highest standard its sshd takes.
 func Trusted(h config.Host) ([]string, error) {
 	c, err := config.Load()
 	if err != nil {
@@ -128,7 +129,7 @@ func Trusted(h config.Host) ([]string, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no trusted keys for domain %s in keys/", d.Name)
 	}
-	for _, k := range keys.PostQuantum(d) { // an sshd that doesn't know the type skips them
+	for _, k := range keys.PostQuantum(d) { // the host keeps only the highest standard its sshd takes (harden.LoginKeys)
 		out = append(out, k.Line())
 	}
 	return out, nil

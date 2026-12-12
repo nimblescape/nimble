@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -81,19 +82,23 @@ func Run(userName, as string) error {
 		if err := pamRssh(); err != nil {
 			return err
 		}
-		if err := sudoKeys(userName, trusted); err != nil {
+		if err := sudoKeys(userName, OfTypes(trusted, Ed25519)); err != nil {
 			return err
 		}
 		return report(AuditLevel(userName, nil, level))
 	}
-	if err := authorizedKeys(u, append(trusted, postQuantum(userName, d)...)); err != nil { // 1. SSH login keys
+	login, err := loginKeys(append(trusted, postQuantum(d)...))
+	if err != nil {
+		return err
+	}
+	if err := authorizedKeys(u, login); err != nil { // 1. SSH login keys
 		return err
 	}
 	if err := pamRssh(); err != nil { // 2. the module (built before anything else changes)
 		return err
 	}
 	allowed := h.SudoAllowed
-	if err := sudo(userName, trusted, allowed); err != nil { // 3. sudo via a hardware key, only this user (and sudoAllowed)
+	if err := sudo(userName, OfTypes(trusted, Ed25519), allowed); err != nil { // 3. sudo via a hardware key (Ed25519: pam_rssh has no ML-DSA), only this user (and sudoAllowed)
 		return err
 	}
 	if nimble.Field(nimble.Output("passwd", "-S", "root"), 1) != "L" { // 4. root
@@ -111,25 +116,33 @@ func Run(userName, as string) error {
 	return report(Audit(userName, allowed)) // 7. check the effective config, whatever wrote it
 }
 
-// postQuantum returns the authorized_keys lines of the domain's post-quantum keys. Every
-// host gets them: an sshd that doesn't know the type skips such a line without a word, and
-// one that knows it takes the key, so client and host agree on it at each login. Only for
-// the login: pam_rssh (sudo) doesn't get them. The step says whether this sshd takes them.
-func postQuantum(userName string, d config.Domain) []string {
+// postQuantum returns the authorized_keys lines of the domain's post-quantum keys
+// (ML-DSA-87 + ECDSA P-384).
+func postQuantum(d config.Domain) []string {
 	var lines []string
 	for _, k := range keys.PostQuantum(d) {
 		lines = append(lines, k.Line())
 	}
-	if len(lines) == 0 {
-		return nil
-	}
-	now := "skips them until its OpenSSH knows " + seal.CompositeType
-	out, _ := exec.Command("/usr/sbin/sshd", "-T", "-C", "user="+userName+",host=localhost,addr=127.0.0.1").Output()
-	if keys.Accepts(string(out), seal.CompositeType) {
-		now = "takes them"
-	}
-	nimble.Step(fmt.Sprintf("%d post-quantum key(s): sshd here %s", len(lines), now))
 	return lines
+}
+
+// loginKeys keeps the lines of the highest standard sshd here takes (LoginKeys) and says so.
+// Only the login: pam_rssh (sudo) gets the Ed25519 keys.
+func loginKeys(lines []string) ([]string, error) {
+	known, err := sshKnows()
+	if err != nil {
+		return nil, err
+	}
+	login, err := LoginKeys(lines, known)
+	if err != nil {
+		return nil, err
+	}
+	types := UserKeyTypes(known)
+	nimble.Step(fmt.Sprintf("authorized_keys: %d key(s) of %s, the highest standard sshd here takes", len(login), strings.Join(types, ", ")))
+	if !slices.Contains(types, "ssh-ed25519") {
+		nimble.Warn("no YubiKey backup has " + seal.CompositeType + " yet: only the Macs log in here, and only with an ssh that knows the type")
+	}
+	return login, nil
 }
 
 // rootKeys offers to remove /root/.ssh/authorized_keys: with root login off its keys are
@@ -591,44 +604,154 @@ func NopasswdRule(line string) bool {
 	return t != "" && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "Defaults") && strings.Contains(t, "NOPASSWD")
 }
 
-// SSHDConf is nimble's sshd settings file: no root login, keys only, only a post-quantum
-// hybrid key exchange, and only Ed25519 and post-quantum keys. Each list takes the classical
-// entries out of sshd's own default list, by wildcard, so it holds on every OpenSSH nimble
-// supports, and a post-quantum type that a new OpenSSH adds stays in.
-//
-// KexAlgorithms leaves mlkem768x25519-sha256 and sntrup761x25519-sha512 from OpenSSH 10.0,
-// and sntrup761x25519-sha512@openssh.com from 9.x. A client without one of those can't
-// connect. HostKeyAlgorithms and PubkeyAcceptedAlgorithms leave Ed25519 (ssh-ed25519, the
-// security key type sk-ssh-ed25519@openssh.com and their certificates) and the post-quantum
-// types sshd knows (ssh-mldsa87-p384 once a release takes it): no host key and no user key of
-// ECDSA (P-256 and the other NIST curves) or RSA. Ed25519 is the fallback where no
-// post-quantum type is there yet.
-var SSHDConf = "# managed by nimble harden\n" +
-	"PermitRootLogin no\n" +
-	"PasswordAuthentication no\n" +
-	"KbdInteractiveAuthentication no\n" +
-	"# only post-quantum hybrid key exchange (mlkem768x25519, sntrup761x25519)\n" +
-	"KexAlgorithms -curve25519-*,ecdh-*,diffie-hellman-*\n" +
-	"# only Ed25519 and post-quantum keys: no ECDSA (P-256 and the other NIST curves), no RSA\n" +
-	"HostKeyAlgorithms -" + strings.Join(ClassicalKeys, ",") + "\n" +
-	"PubkeyAcceptedAlgorithms -" + strings.Join(ClassicalKeys, ",") + "\n"
+// The exact algorithm lists of nimble's sshd, in the order of preference. A name stays only
+// where the host's OpenSSH knows it (ssh -Q), so the same lists hold on every release nimble
+// supports. Nothing else comes in: a new algorithm of a new OpenSSH needs a change here, and
+// the weekly watch (test/openssh.sh) names it with the recommended action.
+var (
+	// SSHDKex are the key exchanges: each a hybrid of a post-quantum KEM and X25519, at the
+	// strength stock OpenSSH has (no OpenSSH has ML-KEM-1024 + P-384).
+	SSHDKex = []string{
+		"mlkem768x25519-sha256",              // ML-KEM-768 + X25519, OpenSSH 10.0 and later
+		"sntrup761x25519-sha512",             // sntrup761 + X25519, OpenSSH 9.9 and later
+		"sntrup761x25519-sha512@openssh.com", // the same under its old name, OpenSSH 8.5 and later
+	}
+	// SSHDUserKeys are the user key types by standard, the highest first. The rule: an
+	// authorized key is always and only of the highest standard that the host accepts. So a
+	// host takes only the first level whose first type its OpenSSH has: ML-DSA-87 + ECDSA P-384, else
+	// Ed25519, also on a FIDO2 security key (the YubiKey backups). Its authorized_keys holds
+	// only keys of that level (LoginKeys), and sshd's list only its types.
+	SSHDUserKeys = [][]string{
+		{"ssh-mldsa87-p384"},
+		{"ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ssh-ed25519-cert-v01@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com"},
+	}
+	// SSHDHostKeys are the host key types by standard, the highest first: sshd offers only
+	// the first level for which it has a host key.
+	SSHDHostKeys = [][]string{
+		{"ssh-mldsa87-p384"},
+		{"ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com"},
+	}
+)
 
-// ClassicalKeys are the patterns of the ssh key types that sshd doesn't take after nimble
-// harden: ECDSA, also of security keys, and RSA (DSA is gone from OpenSSH).
-var ClassicalKeys = []string{"ecdsa-sha2-*", "sk-ecdsa-sha2-*", "rsa-sha2-*", "ssh-rsa*", "ssh-dss*"}
+// Ed25519 is the level of SSHDUserKeys that pam_rssh takes for sudo: it has no ML-DSA.
+var Ed25519 = SSHDUserKeys[len(SSHDUserKeys)-1]
+
+// highest returns the first level whose first type has says the host has, with only the
+// names known says its OpenSSH knows; nil if there is none.
+func highest(levels [][]string, has, known func(name string) bool) []string {
+	for _, l := range levels {
+		if !has(l[0]) {
+			continue
+		}
+		var out []string
+		for _, n := range l {
+			if known(n) {
+				out = append(out, n)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// UserKeyTypes returns the user key types the host takes: the highest level of SSHDUserKeys
+// its OpenSSH has (known is ssh -Q, by query).
+func UserKeyTypes(known func(query, name string) bool) []string {
+	k := func(n string) bool { return known("PubkeyAcceptedAlgorithms", n) }
+	return highest(SSHDUserKeys, k, k)
+}
+
+// SSHDConf is nimble's sshd settings file: no root login, keys only, the key exchanges of
+// SSHDKex, and only the highest level of SSHDUserKeys and of SSHDHostKeys the host has.
+// known says whether the host's OpenSSH has a name of an ssh -Q list (kex,
+// HostKeyAlgorithms or PubkeyAcceptedAlgorithms), hostKey whether sshd has a host key of a
+// type. No ECDSA key alone (P-256 or another NIST curve), no RSA, and no classical key
+// exchange. A client without one of the key exchanges can't connect.
+func SSHDConf(known func(query, name string) bool, hostKey func(typ string) bool) (string, error) {
+	inList := func(query string) func(string) bool { return func(n string) bool { return known(query, n) } }
+	var kex []string
+	for _, n := range SSHDKex {
+		if known("kex", n) {
+			kex = append(kex, n)
+		}
+	}
+	hostTypes := highest(SSHDHostKeys, func(t string) bool { return known("HostKeyAlgorithms", t) && hostKey(t) }, inList("HostKeyAlgorithms"))
+	for _, l := range []struct {
+		key   string
+		names []string
+	}{{"KexAlgorithms", kex}, {"HostKeyAlgorithms", hostTypes}, {"PubkeyAcceptedAlgorithms", UserKeyTypes(known)}} {
+		if len(l.names) == 0 {
+			return "", errors.New("this OpenSSH has none of nimble's " + l.key + ", or sshd has no host key of them")
+		}
+	}
+	return "# managed by nimble harden\n" +
+		"PermitRootLogin no\n" +
+		"PasswordAuthentication no\n" +
+		"KbdInteractiveAuthentication no\n" +
+		"# key exchange: ML-KEM-768 + X25519, sntrup761 + X25519\n" +
+		"KexAlgorithms " + strings.Join(kex, ",") + "\n" +
+		"# host keys and user keys: only the highest standard this OpenSSH has:\n" +
+		"# ML-DSA-87 + ECDSA P-384 (ssh-mldsa87-p384), else Ed25519\n" +
+		"HostKeyAlgorithms " + strings.Join(hostTypes, ",") + "\n" +
+		"PubkeyAcceptedAlgorithms " + strings.Join(UserKeyTypes(known), ",") + "\n", nil
+}
+
+// LoginKeys picks the authorized_keys lines of the highest standard the host takes
+// (UserKeyTypes) from lines: the other lines are left out. An error if none is left.
+func LoginKeys(lines []string, known func(query, name string) bool) ([]string, error) {
+	types := UserKeyTypes(known)
+	out := OfTypes(lines, types)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("sshd here takes only %s, and none of the keys has that type", strings.Join(types, ", "))
+	}
+	return out, nil
+}
+
+// OfTypes returns the authorized_keys lines whose key type is one of types.
+func OfTypes(lines, types []string) []string {
+	var out []string
+	for _, l := range lines {
+		if id := keyID(l); id != "" && slices.Contains(types, strings.Fields(id)[0]) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// sshKnows reads the algorithms the host's OpenSSH has: ssh -Q kex, HostKeyAlgorithms and
+// PubkeyAcceptedAlgorithms. The client comes with the server in the same OpenSSH release.
+func sshKnows() (func(query, name string) bool, error) {
+	have := map[string]bool{}
+	for _, q := range []string{"kex", "HostKeyAlgorithms", "PubkeyAcceptedAlgorithms"} {
+		out, err := exec.Command("ssh", "-Q", q).Output()
+		if err != nil {
+			return nil, errors.New("ssh -Q " + q + ": " + err.Error())
+		}
+		for _, n := range strings.Fields(string(out)) {
+			have[q+" "+n] = true
+		}
+	}
+	return func(query, name string) bool { return have[query+" "+name] }, nil
+}
 
 func sshd() error {
 	if !regexp.MustCompile(`(?m)^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf`).MatchString(nimble.ReadTrim("/etc/ssh/sshd_config")) {
 		nimble.Warn("/etc/ssh/sshd_config doesn't include sshd_config.d/*.conf — " + sshdConf + " won't apply")
 	}
-	want := SSHDConf
+	known, err := sshKnows()
+	if err != nil {
+		return err
+	}
+	want, err := SSHDConf(known, hostKey)
+	if err != nil {
+		return errors.New(err.Error() + " (ssh-keygen -A makes the missing host keys)")
+	}
 	if nimble.ReadTrim(sshdConf)+"\n" == want {
 		return nil
 	}
-	if !ed25519HostKey() {
-		return errors.New("sshd has no Ed25519 host key, and nimble's settings offer no other: make it with ssh-keygen -A, then run nimble harden again")
-	}
-	nimble.Say("sshd: no root login, keys only, post-quantum key exchange, Ed25519 and post-quantum keys only")
+	nimble.Say("sshd: no root login, keys only, the exact lists of key exchanges, host keys and user keys")
 	if err := os.WriteFile(sshdConf, []byte(want), 0o644); err != nil {
 		return err
 	}
@@ -642,21 +765,21 @@ func sshd() error {
 	return nil
 }
 
-// ed25519HostKey reports whether one of sshd's host keys (sshd -T: hostkey) is an Ed25519 key.
-func ed25519HostKey() bool {
+// hostKey reports whether one of sshd's host keys (sshd -T: hostkey) is of type typ.
+func hostKey(typ string) bool {
 	out, err := exec.Command("/usr/sbin/sshd", "-T").Output()
 	if err != nil {
-		return nimble.Exists("/etc/ssh/ssh_host_ed25519_key.pub")
+		return false
 	}
-	return HasEd25519HostKey(string(out), func(file string) string { return nimble.ReadTrim(file) })
+	return HasHostKey(string(out), typ, func(file string) string { return nimble.ReadTrim(file) })
 }
 
-// HasEd25519HostKey reads the host keys of sshd -T output and reports whether the public key
-// of one of them (read) is an Ed25519 key.
-func HasEd25519HostKey(out string, read func(file string) string) bool {
+// HasHostKey reads the host keys of sshd -T output and reports whether the public key of one
+// of them (read) is of type typ.
+func HasHostKey(out, typ string, read func(file string) string) bool {
 	for _, l := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
-		if ok && strings.EqualFold(k, "hostkey") && strings.HasPrefix(read(strings.TrimSpace(v)+".pub"), "ssh-ed25519 ") {
+		if ok && strings.EqualFold(k, "hostkey") && strings.HasPrefix(read(strings.TrimSpace(v)+".pub"), typ+" ") {
 			return true
 		}
 	}

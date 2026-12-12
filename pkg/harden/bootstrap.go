@@ -51,7 +51,11 @@ func Bootstrap(userName, keysFile, binary string) error {
 	if len(keys) == 0 {
 		return errors.New("no keys to authorize")
 	}
-	if err := authorizedKeys(u, keys); err != nil {
+	login, err := loginKeys(keys)
+	if err != nil {
+		return err
+	}
+	if err := authorizedKeys(u, login); err != nil {
 		return err
 	}
 

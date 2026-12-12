@@ -74,19 +74,30 @@ for image in "${images[@]}"; do
   info="$(root 'ssh -V 2>&1'), accepts ssh-mldsa87-p384: $pq"
   echo "  info $info"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- \`$image\` $arch: $info" >>"$GITHUB_STEP_SUMMARY"
-  # the post-quantum key is authorized for the login on every release, never for sudo; an
-  # sshd that doesn't know the type skips the line without a word, and the next key logs in
-  root 'grep -q "^ssh-mldsa87-p384 " /home/debian/.ssh/authorized_keys && ! grep -q mldsa /etc/security/authorized_keys/debian.keys' ||
-    fail "the post-quantum key is not where it belongs"
+  # authorized_keys holds only the keys of the highest standard sshd takes: ML-DSA-87 + ECDSA
+  # P-384 once its OpenSSH has ssh-mldsa87-p384, else Ed25519; pam_rssh (sudo) always the
+  # Ed25519 keys, because it has no ML-DSA
+  ak=/home/debian/.ssh/authorized_keys
+  if [ $pq = yes ]; then
+    root "grep -q '^ssh-mldsa87-p384 ' $ak && ! grep -q '^ssh-ed25519 \|^sk-' $ak" || fail "authorized_keys: want only ssh-mldsa87-p384 keys"
+  else
+    root "grep -q '^ssh-ed25519 ' $ak && ! grep -q '^ssh-mldsa87-p384 ' $ak" || fail "authorized_keys: want only Ed25519 keys"
+  fi
+  root 'grep -q "^ssh-ed25519 " /etc/security/authorized_keys/debian.keys && ! grep -q mldsa /etc/security/authorized_keys/debian.keys' || fail "sudo keys: want the Ed25519 keys"
   root '/usr/sbin/sshd -p 2222 -o PidFile=/tmp/sshd-pq.pid -E /tmp/sshd-pq.log' || fail "sshd on port 2222"
-  user 'ssh -p 2222 -i ~/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true' ||
-    { root 'cat /tmp/sshd-pq.log'; fail "login next to the post-quantum key"; }
-  root 'grep -q "Accepted publickey for debian" /tmp/sshd-pq.log && ! grep -qi mldsa /tmp/sshd-pq.log' || { root 'cat /tmp/sshd-pq.log'; fail "sshd's log"; }
-  # the host keys: sshd offers only its Ed25519 key, although it has ECDSA and RSA keys too
+  login=no
+  user 'ssh -p 2222 -i ~/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true' && login=yes
+  # the host keys: sshd offers only one type of them, although it has ECDSA and RSA keys too
   hostkeys=$(root 'ssh-keyscan -p 2222 127.0.0.1 2>/dev/null' | awk '{ print $2 }' | sort -u | xargs)
   root 'kill "$(cat /tmp/sshd-pq.pid)"'
-  [ "$hostkeys" = ssh-ed25519 ] || fail "sshd offers the host keys $hostkeys, want ssh-ed25519 only"
-  ok "post-quantum key: authorized for the login only, the next key logs in; Ed25519 host key only"
+  if [ $pq = yes ]; then
+    [ $login = no ] || fail "the Ed25519 key logs in where sshd takes ssh-mldsa87-p384"
+    case $hostkeys in ssh-mldsa87-p384 | ssh-ed25519) ;; *) fail "sshd offers the host keys $hostkeys, want one type" ;; esac
+  else
+    [ $login = yes ] || { root 'cat /tmp/sshd-pq.log'; fail "login with the Ed25519 key"; }
+    [ "$hostkeys" = ssh-ed25519 ] || fail "sshd offers the host keys $hostkeys, want ssh-ed25519 only"
+  fi
+  ok "only the highest standard sshd takes ($( [ $pq = yes ] && echo ssh-mldsa87-p384 || echo Ed25519)): authorized_keys, the login, the host key ($hostkeys)"
 
   # 2. the module: sudo through the agent (no password), the password without it, nothing else
   # (not sudo -n: it gives up before PAM is asked)
