@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -136,6 +139,54 @@ func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
 		return nil, fmt.Errorf("the helper's signature does not verify: %w", err)
 	}
 	return sig, nil
+}
+
+// SignUnseal signs message with the ML-DSA-87 key of k in the Secure Enclave, with context,
+// and opens the sealed P-384 key of k for a caller that makes the P-384 signature itself.
+// Touch ID asks once, with reason as the text of its dialog. nimble checks the ML-DSA-87
+// signature against MLDSAPublic and the P-384 key against P384Public before it returns them.
+// The caller uses the P-384 key for one signature and then drops it.
+func (h Helper) SignUnseal(k HelperKey, message, context []byte, reason string) (mldsaSignature []byte, p384 *ecdsa.PrivateKey, err error) {
+	pq, _, err := k.Public().keys()
+	if err != nil {
+		return nil, nil, err
+	}
+	req := map[string]any{
+		"op": "sign-unseal", "reason": reason,
+		"mldsaKey": k.MLDSAKey, "mldsaPublic": k.MLDSAPublic,
+		"sealerKey": k.SealerKey, "sealedP384": k.SealedP384, "p384Public": k.P384Public,
+		"message": present(message), "context": present(context),
+	}
+	var answer struct {
+		MLDSA []byte `json:"mldsaSignature"`
+		P384  []byte `json:"p384Key"`
+	}
+	defer func() { clear(answer.P384) }()
+	if err := h.run(req, &answer, 3*time.Minute); err != nil { // Touch ID waits for the user
+		return nil, nil, err
+	}
+	if err := mldsa.Verify(pq, message, answer.MLDSA, &mldsa.Options{Context: string(context)}); err != nil {
+		return nil, nil, errors.New("the helper's ML-DSA-87 signature does not verify")
+	}
+	if len(answer.P384) != p384ScalarSize {
+		return nil, nil, errors.New("the helper's P-384 key has the wrong length")
+	}
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), answer.P384)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the helper's P-384 key: %w", err)
+	}
+	if public, err := key.PublicKey.Bytes(); err != nil || !bytes.Equal(public, k.P384Public) {
+		return nil, nil, errors.New("the helper's P-384 key does not match the public key")
+	}
+	return answer.MLDSA, key, nil
+}
+
+// present is b, or an empty slice for nil: JSON writes nil as null, which the helper refuses.
+func present(b []byte) []byte {
+	if b == nil {
+		return []byte{}
+	}
+	return b
 }
 
 // EnclaveSealKey is the sealing key of a Mac, as the enclave helper makes it: an ML-KEM-1024
