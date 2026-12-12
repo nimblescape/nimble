@@ -32,7 +32,8 @@ func helperKey(t *testing.T) seal.HelperKey {
 		t.Fatal(err)
 	}
 	return seal.HelperKey{MLDSAKey: []byte("handle"), MLDSAPublic: pq.PublicKey().Bytes(),
-		SealerKey: []byte("sealer"), SealedP384: []byte("sealed"), P384Public: q}
+		SealerKey: []byte("sealer"), SealerKEMKey: []byte("sealer kem"),
+		SealedP384: make([]byte, seal.SealedP384Size), P384Public: q}
 }
 
 func TestPostQuantumRepo(t *testing.T) {
@@ -111,6 +112,14 @@ func TestLocalPQ(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(PQPath("bad")+".enclave", []byte("{"), 0o600)
+	old := helperKey(t) // an older nimble sealed the P-384 key for P-256 alone
+	old.SealerKEMKey, old.SealedP384 = nil, []byte("sealed")
+	if err := SavePQ("old", old, "mac-old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPQ("old"); !errors.Is(err, seal.ErrOldHelperKey) {
+		t.Errorf("a key of an older nimble: %v", err)
+	}
 	var labels []string
 	for _, l := range LocalPQs() {
 		labels = append(labels, l.Label)

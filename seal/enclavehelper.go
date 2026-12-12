@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -86,24 +87,44 @@ func buildHelper(dir string, source []byte) (Helper, error) {
 	return h, nil
 }
 
-// HelperKey is a post-quantum ssh key of a Mac, as the enclave helper makes it. MLDSAKey and
-// SealerKey are the Secure Enclave's encrypted handles of its keys and work only on that
-// Mac; SealedP384 opens only with SealerKey. The file that holds it stays on the Mac.
-type HelperKey struct {
-	MLDSAKey    []byte `json:"mldsaKey"`
-	MLDSAPublic []byte `json:"mldsaPublic"`
-	SealerKey   []byte `json:"sealerKey"`
-	SealedP384  []byte `json:"sealedP384"`
-	P384Public  []byte `json:"p384Public"`
+// SealedP384Size is the size of a sealed P-384 key: ML-KEM-1024 ciphertext, ephemeral P-256
+// point, AES-GCM nonce, the 48-byte scalar and the AES-GCM tag (helper/main.swift).
+const SealedP384Size = mlkem.CiphertextSize1024 + 65 + 12 + p384ScalarSize + 16
+
+// ErrOldHelperKey is the error for a key whose P-384 key an older nimble sealed for a P-256
+// key of the Secure Enclave alone. The helper opens only the seal of ML-KEM-1024 + ECC.
+var ErrOldHelperKey = errors.New("an older nimble made this key: its P-384 key is not sealed with ML-KEM-1024 + ECC — make the key again")
+
+func checkSealed(sealerKEMKey, sealed []byte) error {
+	if len(sealerKEMKey) == 0 || len(sealed) != SealedP384Size {
+		return ErrOldHelperKey
+	}
+	return nil
 }
+
+// HelperKey is a post-quantum ssh key of a Mac, as the enclave helper makes it. MLDSAKey,
+// SealerKey (P-256) and SealerKEMKey (ML-KEM-1024) are the Secure Enclave's encrypted handles
+// of its keys and work only on that Mac. SealedP384 opens only with both sealer keys. The
+// file that holds it stays on the Mac.
+type HelperKey struct {
+	MLDSAKey     []byte `json:"mldsaKey"`
+	MLDSAPublic  []byte `json:"mldsaPublic"`
+	SealerKey    []byte `json:"sealerKey"`
+	SealerKEMKey []byte `json:"sealerKemKey"`
+	SealedP384   []byte `json:"sealedP384"`
+	P384Public   []byte `json:"p384Public"`
+}
+
+// Check reports ErrOldHelperKey for a key of an older nimble, which the helper can't use.
+func (k HelperKey) Check() error { return checkSealed(k.SealerKEMKey, k.SealedP384) }
 
 // Public is the key's public part.
 func (k HelperKey) Public() CompositeKey {
 	return CompositeKey{MLDSA: k.MLDSAPublic, P384: k.P384Public}
 }
 
-// Create makes a new key: an ML-DSA-87 key and a P-256 sealer key in the Secure Enclave,
-// and a P-384 key sealed for the sealer key. No Touch ID.
+// Create makes a new key: an ML-DSA-87 key and the two sealer keys (ML-KEM-1024 and P-256) in
+// the Secure Enclave, and a P-384 key sealed for both sealer keys. No Touch ID.
 func (h Helper) Create() (HelperKey, error) {
 	var k HelperKey
 	if err := h.run(map[string]any{"op": "create"}, &k, time.Minute); err != nil {
@@ -112,16 +133,23 @@ func (h Helper) Create() (HelperKey, error) {
 	if _, err := ParseCompositeKey(k.Public().Blob()); err != nil {
 		return HelperKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
 	}
+	if err := k.Check(); err != nil {
+		return HelperKey{}, errors.New("the helper made a key nimble can't use: the sealed P-384 key has the wrong form")
+	}
 	return k, nil
 }
 
 // Sign returns the ssh signature blob of data. Touch ID asks once, with reason as the text
 // of its dialog. nimble checks the signature before it returns it.
 func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
+	if err := k.Check(); err != nil {
+		return nil, err
+	}
 	req := map[string]any{
 		"op": "sign", "reason": reason,
 		"mldsaKey": k.MLDSAKey, "mldsaPublic": k.MLDSAPublic,
-		"sealerKey": k.SealerKey, "sealedP384": k.SealedP384, "p384Public": k.P384Public,
+		"sealerKey": k.SealerKey, "sealerKemKey": k.SealerKEMKey,
+		"sealedP384": k.SealedP384, "p384Public": k.P384Public,
 		"message": CompositeMessage(data), "context": []byte(CompositeLabel),
 	}
 	var answer struct {
@@ -151,10 +179,14 @@ func (h Helper) SignUnseal(k HelperKey, message, context []byte, reason string) 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := k.Check(); err != nil {
+		return nil, nil, err
+	}
 	req := map[string]any{
 		"op": "sign-unseal", "reason": reason,
 		"mldsaKey": k.MLDSAKey, "mldsaPublic": k.MLDSAPublic,
-		"sealerKey": k.SealerKey, "sealedP384": k.SealedP384, "p384Public": k.P384Public,
+		"sealerKey": k.SealerKey, "sealerKemKey": k.SealerKEMKey,
+		"sealedP384": k.SealedP384, "p384Public": k.P384Public,
 		"message": present(message), "context": present(context),
 	}
 	var answer struct {
@@ -190,17 +222,18 @@ func present(b []byte) []byte {
 }
 
 // EnclaveSealKey is the sealing key of a Mac, as the enclave helper makes it: an ML-KEM-1024
-// key in the Secure Enclave and a P-384 key sealed for a P-256 key of the Secure Enclave.
-// KEMKey and SealerKey are the Secure Enclave's encrypted handles of its keys and work only
-// on that Mac; SealedP384 opens only with SealerKey. ID names the key's file on the Mac
-// (see LocalKeysDir) and is the Handle of its recipient.
+// key in the Secure Enclave and a P-384 key sealed for the two sealer keys of the Secure
+// Enclave, ML-KEM-1024 and P-256. KEMKey, SealerKey and SealerKEMKey are the Secure Enclave's
+// encrypted handles of its keys and work only on that Mac. ID names the key's file on the
+// Mac (see LocalKeysDir) and is the Handle of its recipient.
 type EnclaveSealKey struct {
-	ID         []byte `json:"id"`
-	KEMKey     []byte `json:"kemKey"`
-	KEMPublic  []byte `json:"kemPublic"`
-	SealerKey  []byte `json:"sealerKey"`
-	SealedP384 []byte `json:"sealedP384"`
-	P384Public []byte `json:"p384Public"`
+	ID           []byte `json:"id"`
+	KEMKey       []byte `json:"kemKey"`
+	KEMPublic    []byte `json:"kemPublic"`
+	SealerKey    []byte `json:"sealerKey"`
+	SealerKEMKey []byte `json:"sealerKemKey"`
+	SealedP384   []byte `json:"sealedP384"`
+	P384Public   []byte `json:"p384Public"`
 }
 
 // Public is the key's public part: the public key of its recipient.
@@ -208,8 +241,9 @@ func (k EnclaveSealKey) Public() []byte {
 	return append(append([]byte(nil), k.KEMPublic...), k.P384Public...)
 }
 
-// CreateSealKey makes a new sealing key: an ML-KEM-1024 key and a P-256 sealer key in the
-// Secure Enclave, and a P-384 key sealed for the sealer key. No Touch ID.
+// CreateSealKey makes a new sealing key: an ML-KEM-1024 key and the two sealer keys
+// (ML-KEM-1024 and P-256) in the Secure Enclave, and a P-384 key sealed for both sealer keys.
+// No Touch ID.
 func (h Helper) CreateSealKey() (EnclaveSealKey, error) {
 	var k EnclaveSealKey
 	if err := h.run(map[string]any{"op": "create-seal"}, &k, time.Minute); err != nil {
@@ -217,6 +251,9 @@ func (h Helper) CreateSealKey() (EnclaveSealKey, error) {
 	}
 	if _, err := sealKEM.NewPublicKey(k.Public()); err != nil {
 		return EnclaveSealKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
+	}
+	if err := checkSealed(k.SealerKEMKey, k.SealedP384); err != nil {
+		return EnclaveSealKey{}, errors.New("the helper made a key nimble can't use: the sealed P-384 key has the wrong form")
 	}
 	return k, nil
 }
@@ -227,6 +264,9 @@ func (h Helper) Decapsulate(k EnclaveSealKey, enc []byte, reason string) (pq, t 
 	if len(enc) != EncSize {
 		return nil, nil, errors.New("wrong length of the encapsulated key")
 	}
+	if err := checkSealed(k.SealerKEMKey, k.SealedP384); err != nil {
+		return nil, nil, err
+	}
 	ct, peer := enc[:len(enc)-p384PointSize], enc[len(enc)-p384PointSize:]
 	if _, err := ecdh.P384().NewPublicKey(peer); err != nil { // checked here, not only by the helper
 		return nil, nil, err
@@ -234,7 +274,8 @@ func (h Helper) Decapsulate(k EnclaveSealKey, enc []byte, reason string) (pq, t 
 	req := map[string]any{
 		"op": "decapsulate", "reason": reason,
 		"kemKey": k.KEMKey, "kemPublic": k.KEMPublic,
-		"sealerKey": k.SealerKey, "sealedP384": k.SealedP384, "p384Public": k.P384Public,
+		"sealerKey": k.SealerKey, "sealerKemKey": k.SealerKEMKey,
+		"sealedP384": k.SealedP384, "p384Public": k.P384Public,
 		"ciphertext": ct, "peer": peer,
 	}
 	var answer struct {
