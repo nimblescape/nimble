@@ -5,10 +5,17 @@ name: Distros
 # Ubuntu 26.10 …) from the week its image appears — and runs the host and the workstation
 # test on each, on amd64 and arm64, with the image freshly pulled (point releases come with
 # it). The releases in development (debian:testing, ubuntu:devel) run too, as an early
-# warning: their failures don't fail the run. It also checks the key types of the Secure
-# Enclave of Apple devices (test/enclave.sh): nimble seals with ML-KEM-1024 + P-256 there
-# only until the Secure Enclave has a stronger curve. Any failure opens an issue, or
-# comments on the open one.
+# warning: their failures don't fail the run. It also watches what nimble's cryptography
+# depends on, and each change fails its job with the recommended action:
+#
+#   - test/openssh.sh <image>: the post-quantum key exchanges and key types that the OpenSSH
+#     of each release accepts by default (nimble follows stock OpenSSH);
+#   - test/enclave.sh: the key types of the Secure Enclave of Apple devices (nimble seals
+#     with ML-KEM-1024 + P-256 there only until the Secure Enclave has a stronger curve);
+#   - test/yubikey.sh: the post-quantum state of the YubiKey (Yubico's libraries, the beta);
+#   - test/bernstein.sh: new writing of D. J. Bernstein on these topics.
+#
+# Any failure opens an issue, or comments on the open one.
 
 on:
   schedule:
@@ -23,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.images.outputs.matrix }}
+      images: ${{ steps.images.outputs.images }}
     steps:
       - uses: actions/checkout@v5
       - id: images
@@ -33,6 +41,7 @@ jobs:
             | ({amd64: "ubuntu-latest", arm64: "ubuntu-24.04-arm"} | to_entries[]) as $a
             | $i + {test: $test, arch: $a.key, runner: $a.value}]}' <<<"$images")
           echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+          echo "images=$(jq -c '.include' <<<"$images")" >>"$GITHUB_OUTPUT"
           {
             echo "### Releases under test"
             echo
@@ -55,6 +64,19 @@ jobs:
           cache: false
       - run: test/${{ matrix.test }}.sh "${{ matrix.image }}"
 
+  openssh:
+    needs: discover
+    name: OpenSSH post-quantum defaults ${{ matrix.image }}${{ matrix.next && ' (in development)' || '' }}
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.next }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: test/openssh.sh "${{ matrix.image }}"
+
   enclave:
     name: Secure Enclave key types (Apple CryptoKit)
     runs-on: ubuntu-latest
@@ -62,8 +84,22 @@ jobs:
       - uses: actions/checkout@v5
       - run: test/enclave.sh
 
+  yubikey:
+    name: YubiKey post-quantum state (Yubico)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: test/yubikey.sh
+
+  bernstein:
+    name: New writing of D. J. Bernstein
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: test/bernstein.sh
+
   report:
-    needs: [test, enclave]
+    needs: [test, openssh, enclave, yubikey, bernstein]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -79,7 +115,7 @@ jobs:
           if [ -z "$failed" ]; then echo "every release passed"; exit 0; fi
           title="Distros: the weekly check failed"
           # shellcheck disable=SC2016 # the backticks are Markdown
-          body=$(printf 'The [weekly check](%s/%s/actions/runs/%s) failed on:\n\n%s\n\nA release marked "in development" is an early warning; the others are supported releases. A failure of the Secure Enclave key types means that Apple added or removed a key type: see its log.\nRun it again: Actions → Distros → Run workflow. Locally: `test/host.sh <image>`, `test/workstation.sh <image>`, `test/enclave.sh`.' \
+          body=$(printf 'The [weekly check](%s/%s/actions/runs/%s) failed on:\n\n%s\n\nA release marked "in development" is an early warning; the others are supported releases. A failure of a watch job (OpenSSH, Secure Enclave, YubiKey, Bernstein) means that something changed: its log names the change and the recommended action.\nRun it again: Actions → Distros → Run workflow. Locally: `test/host.sh <image>`, `test/workstation.sh <image>`, `test/openssh.sh <image>`, `test/enclave.sh`, `test/yubikey.sh`, `test/bernstein.sh`.' \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$failed")
           issue=$(gh issue list --state open --search "\"$title\" in:title" --json number -q '.[0].number // empty')
           if [ -n "$issue" ]; then
