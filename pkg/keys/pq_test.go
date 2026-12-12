@@ -11,6 +11,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nimblescape/nimble/pkg/config"
@@ -51,6 +53,12 @@ func TestPostQuantumRepo(t *testing.T) {
 	w("keys/pq/mac-htl.pub", "ssh-mldsa87-p384 CCCC mac-htl\n")
 	w("keys/pq/odd-ssh.pub", "ssh-ed25519 DDDD odd-ssh\n") // not a post-quantum key
 	w("keys/yubikey/safe.pub", "sk-ssh-ed25519@openssh.com EEEE safe\n")
+	w("keys/mldsa44-ed25519/mac-ssh.pub", "ssh-mldsa44-ed25519 FFFF mac-ssh\n")
+	w("keys/mldsa44-ed25519/mac-htl.pub", "ssh-mldsa44-ed25519 GGGG mac-htl\n")
+	w("keys/mldsa44-ed25519/odd-ssh.pub", "ssh-mldsa87-p384 HHHH odd-ssh\n") // not of its folder's type
+	w("keys/yubikey-pq/safe.pub", "ssh-mldsa87-p384 IIII yubikey-safe\n")
+	w("keys/yubikey-mldsa44-ed25519/safe.pub", "ssh-mldsa44-ed25519 JJJJ yubikey-safe\n")
+	w("keys/yubikey-mldsa44-ed25519/odd.pub", "ssh-ed25519 KKKK odd\n") // not of its folder's type
 	d := config.Domain{Name: "home", Label: "ssh"}
 
 	var trusted []string
@@ -60,9 +68,21 @@ func TestPostQuantumRepo(t *testing.T) {
 	if len(trusted) != 2 || trusted[0] != "enclave/mac-ssh" || trusted[1] != "yubikey/safe" {
 		t.Errorf("trusted %v: the post-quantum keys are apart", trusted)
 	}
-	pq := PostQuantum(d)
-	if len(pq) != 1 || pq[0].Name != "mac-ssh" || pq[0].Machine != "mac" || pq[0].Label != "ssh" || pq[0].Line() != "ssh-mldsa87-p384 BBBB mac-ssh" {
-		t.Errorf("post-quantum %+v", pq)
+	var pq []string
+	for _, k := range PostQuantum(d) {
+		pq = append(pq, k.Kind+"/"+k.Machine+"/"+k.Label+": "+k.Line())
+	}
+	want := []string{
+		"pq/mac/ssh: ssh-mldsa87-p384 BBBB mac-ssh",
+		"mldsa44-ed25519/mac/ssh: ssh-mldsa44-ed25519 FFFF mac-ssh",
+		"yubikey-pq//: ssh-mldsa87-p384 IIII yubikey-safe",
+		"yubikey-mldsa44-ed25519//: ssh-mldsa44-ed25519 JJJJ yubikey-safe",
+	}
+	if !slices.Equal(pq, want) {
+		t.Errorf("post-quantum\n%s\nwant\n%s", strings.Join(pq, "\n"), strings.Join(want, "\n"))
+	}
+	if !BackupHas([]string{"ssh-mldsa44-ed25519", "ssh-mldsa44-ed25519-cert"}) || !BackupHas([]string{"ssh-ed25519", "sk-ssh-ed25519@openssh.com"}) || BackupHas([]string{"ssh-mldsa65"}) {
+		t.Error("BackupHas")
 	}
 }
 
@@ -162,7 +182,7 @@ func yubikeyPQ(t *testing.T) seal.YubiKeyPQ {
 func TestYubiKeyPQRepo(t *testing.T) {
 	repo := t.TempDir()
 	t.Setenv("NIMBLE_HOME", repo)
-	if HasYubiKeyPQ() || len(YubiKeyPQs()) != 0 {
+	if BackupHas([]string{seal.CompositeType}) || len(YubiKeyPQs()) != 0 {
 		t.Fatal("an empty inventory has a YubiKey post-quantum key")
 	}
 	if _, err := LoadYubiKeyPQ("safe"); !errors.Is(err, os.ErrNotExist) {
@@ -185,7 +205,7 @@ func TestYubiKeyPQRepo(t *testing.T) {
 	if fi, err := os.Stat(YubiKeyPQPath("safe") + ".yubikey"); err != nil || fi.Mode().Perm() != 0o644 {
 		t.Fatalf("the record's mode: %v %v", fi, err)
 	}
-	if !HasYubiKeyPQ() || len(YubiKeyPQs()) != 1 {
+	if !BackupHas([]string{seal.CompositeType}) || len(YubiKeyPQs()) != 1 {
 		t.Fatal("the saved key is not in the inventory")
 	}
 	line := seal.CompositeType + " " + base64.StdEncoding.EncodeToString(k.Public().Blob()) + " yubikey-safe"

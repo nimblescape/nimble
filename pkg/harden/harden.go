@@ -29,7 +29,6 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
-	"github.com/nimblescape/nimble/seal"
 )
 
 const (
@@ -117,7 +116,7 @@ func Run(userName, as string) error {
 }
 
 // postQuantum returns the authorized_keys lines of the domain's post-quantum keys
-// (ML-DSA-87 + ECDSA P-384).
+// (ML-DSA-87 + ECDSA P-384 and ML-DSA-44 + Ed25519).
 func postQuantum(d config.Domain) []string {
 	var lines []string
 	for _, k := range keys.PostQuantum(d) {
@@ -139,8 +138,8 @@ func loginKeys(lines []string) ([]string, error) {
 	}
 	types := UserKeyTypes(known)
 	nimble.Step(fmt.Sprintf("authorized_keys: %d key(s) of %s, the highest standard sshd here takes", len(login), strings.Join(types, ", ")))
-	if !slices.Contains(types, "ssh-ed25519") && !keys.HasYubiKeyPQ() {
-		nimble.Warn("no YubiKey backup has " + seal.CompositeType + " yet: only the Macs log in here, and only with an ssh that knows the type (nimble key yubikey <name> on Linux gives a YubiKey one)")
+	if !slices.Contains(types, "ssh-ed25519") && !keys.BackupHas(types) {
+		nimble.Warn("no YubiKey backup has a key of " + strings.Join(types, ", ") + " yet: only the Macs log in here, and only with an ssh that knows the type (nimble key yubikey <name> on Linux gives a YubiKey one)")
 	}
 	return login, nil
 }
@@ -618,17 +617,21 @@ var (
 	}
 	// SSHDUserKeys are the user key types by standard, the highest first. The rule: an
 	// authorized key is always and only of the highest standard that the host accepts. So a
-	// host takes only the first level whose first type its OpenSSH has: ML-DSA-87 + ECDSA P-384, else
-	// Ed25519, also on a FIDO2 security key (the YubiKey backups). Its authorized_keys holds
-	// only keys of that level (LoginKeys), and sshd's list only its types.
+	// host takes only the first level whose first type its OpenSSH has: ML-DSA-87 + ECDSA
+	// P-384 (ssh-mldsa87-p384, OpenSSH after 10.6), else ML-DSA-44 + Ed25519
+	// (ssh-mldsa44-ed25519, OpenSSH 10.6), else Ed25519, also on a FIDO2 security key (the
+	// YubiKey backups). Its authorized_keys holds only keys of that level (LoginKeys), and
+	// sshd's list only its types.
 	SSHDUserKeys = [][]string{
 		{"ssh-mldsa87-p384"},
+		{"ssh-mldsa44-ed25519", "ssh-mldsa44-ed25519-cert"},
 		{"ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ssh-ed25519-cert-v01@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com"},
 	}
 	// SSHDHostKeys are the host key types by standard, the highest first: sshd offers only
 	// the first level for which it has a host key.
 	SSHDHostKeys = [][]string{
 		{"ssh-mldsa87-p384"},
+		{"ssh-mldsa44-ed25519", "ssh-mldsa44-ed25519-cert"},
 		{"ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com"},
 	}
 )
@@ -693,7 +696,8 @@ func SSHDConf(known func(query, name string) bool, hostKey func(typ string) bool
 		"# key exchange: ML-KEM-768 + X25519, sntrup761 + X25519\n" +
 		"KexAlgorithms " + strings.Join(kex, ",") + "\n" +
 		"# host keys and user keys: only the highest standard this OpenSSH has:\n" +
-		"# ML-DSA-87 + ECDSA P-384 (ssh-mldsa87-p384), else Ed25519\n" +
+		"# ML-DSA-87 + ECDSA P-384 (ssh-mldsa87-p384), else ML-DSA-44 + Ed25519\n" +
+		"# (ssh-mldsa44-ed25519), else Ed25519\n" +
 		"HostKeyAlgorithms " + strings.Join(hostTypes, ",") + "\n" +
 		"PubkeyAcceptedAlgorithms " + strings.Join(UserKeyTypes(known), ",") + "\n", nil
 }

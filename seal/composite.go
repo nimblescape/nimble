@@ -42,11 +42,14 @@ const (
 
 // CompositeMessage is M' for the signed data: the prefix, the label, the context (empty in
 // ssh, so its length byte is 0) and SHA-512 of data.
-func CompositeMessage(data []byte) []byte {
+func CompositeMessage(data []byte) []byte { return compositeMessage(CompositeLabel, data) }
+
+// compositeMessage is M' of the composite type with this label (draft-ietf-sshm-composite-sigs).
+func compositeMessage(label string, data []byte) []byte {
 	h := sha512.Sum512(data)
-	m := make([]byte, 0, len(compositePrefix)+len(CompositeLabel)+1+len(h))
+	m := make([]byte, 0, len(compositePrefix)+len(label)+1+len(h))
 	m = append(m, compositePrefix...)
-	m = append(m, CompositeLabel...)
+	m = append(m, label...)
 	m = append(m, 0)
 	return append(m, h[:]...)
 }

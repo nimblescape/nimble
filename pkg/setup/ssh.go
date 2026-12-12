@@ -71,18 +71,28 @@ func SSHConfig(c *config.Config) error {
 }
 
 // identities returns the identity files of a label, in the order ssh offers them: this Mac's
-// post-quantum key, the daily key, then the old daily keys of a handover. The post-quantum
-// key is there only when the ssh in PATH accepts its type: an older ssh couldn't offer the
-// key anyway, and with the line it would print "no such identity" at every login.
+// post-quantum keys, ssh-mldsa87-p384 and then ssh-mldsa44-ed25519, the daily key, then the
+// old daily keys of a handover. A post-quantum key is there only when the ssh in PATH accepts
+// its type: an older ssh couldn't offer the key anyway, and with the line it would print "no
+// such identity" at every login. ssh offers each key before the agent signs with it, so
+// Touch ID asks only for the key a host takes.
 func identities() func(label string) []string {
-	accepts := false
-	if len(keys.LocalPQs()) > 0 {
-		accepts = keys.Accepts(nimble.Output("ssh", "-G", "-F", "none", "nimble.invalid"), seal.CompositeType)
+	accepts := map[string]bool{}
+	if len(keys.LocalPQs()) > 0 || len(keys.LocalMLDSA44s()) > 0 {
+		out := nimble.Output("ssh", "-G", "-F", "none", "nimble.invalid")
+		for _, typ := range []string{seal.CompositeType, seal.MLDSA44Ed25519Type} {
+			accepts[typ] = keys.Accepts(out, typ)
+		}
 	}
 	return func(label string) []string {
 		var out []string
-		if accepts && nimble.Exists(keys.PQPath(label)+".pub") {
-			out = append(out, keys.PQPath(label))
+		for _, k := range []struct{ typ, path string }{
+			{seal.CompositeType, keys.PQPath(label)},
+			{seal.MLDSA44Ed25519Type, keys.MLDSA44Path(label)},
+		} {
+			if accepts[k.typ] && nimble.Exists(k.path+".pub") {
+				out = append(out, k.path)
+			}
 		}
 		return append(out, keys.DailyIdentities(label)...)
 	}

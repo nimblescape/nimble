@@ -1,13 +1,19 @@
 // Package keys knows the SSH keys nimble manages, by administration domain:
 //
-//	nimble.yaml domains                  domain → label of its daily key
-//	keys/enclave/<mac>-<label>.pub       daily keys: one per Mac and label, sealed in the
-//	                                     Secure Enclave, Touch ID (see DailyPath)
-//	keys/pq/<mac>-<label>.pub            post-quantum keys next to the daily keys (see PQPath)
-//	keys/yubikey/<name>.pub              backups: hardware keys in safes, trusted in every domain
+//	nimble.yaml domains                      domain → label of its daily key
+//	keys/enclave/<mac>-<label>.pub           daily keys: one per Mac and label, sealed in the
+//	                                         Secure Enclave, Touch ID (see DailyPath)
+//	keys/pq/<mac>-<label>.pub                post-quantum keys next to the daily keys:
+//	keys/mldsa44-ed25519/<mac>-<label>.pub   ssh-mldsa87-p384 (PQPath), ssh-mldsa44-ed25519
+//	                                         (MLDSA44Path)
+//	keys/yubikey/<name>.pub                  backups: hardware keys in safes, trusted in every
+//	                                         domain
+//	keys/yubikey-pq/<name>.pub               the backups' post-quantum keys: ssh-mldsa87-p384,
+//	keys/yubikey-mldsa44-ed25519/<name>.pub  ssh-mldsa44-ed25519
 //
 // A host trusts the enclave keys of its domain's label (from every Mac) and all backups, and
-// the post-quantum keys of that label once its OpenSSH accepts their type.
+// the post-quantum keys of that label and of the backups, of the highest standard its
+// OpenSSH accepts (harden.LoginKeys).
 package keys
 
 import (
@@ -27,9 +33,9 @@ import (
 // Public is one key file in keys/.
 type Public struct {
 	Name               string // file name without .pub
-	Kind               string // "enclave", "pq", "yubikey" or "yubikey-pq"
-	Machine            string // enclave and pq keys: the Mac
-	Label              string // enclave and pq keys: the daily key label
+	Kind               string // "enclave", "pq", "mldsa44-ed25519", "yubikey", "yubikey-pq" or "yubikey-mldsa44-ed25519"
+	Machine            string // the keys of a Mac (enclave, pq, mldsa44-ed25519): the Mac
+	Label              string // the keys of a Mac: the daily key label
 	Type, Key, Comment string
 }
 
@@ -42,17 +48,18 @@ func (p Public) Line() string { return strings.TrimSpace(p.Type + " " + p.Key + 
 // Path is the key's file in the repo.
 func (p Public) Path() string { return nimble.RepoFile("keys", p.Kind, p.Name+".pub") }
 
-// Repo lists all keys in keys/enclave, keys/pq, keys/yubikey and keys/yubikey-pq.
+// Repo lists all keys in keys/enclave, keys/pq, keys/mldsa44-ed25519, keys/yubikey,
+// keys/yubikey-pq and keys/yubikey-mldsa44-ed25519.
 func Repo() []Public {
 	var out []Public
-	for _, kind := range []string{"enclave", KindPQ, "yubikey", KindYubiKeyPQ} {
+	for _, kind := range []string{"enclave", KindPQ, KindMLDSA44, "yubikey", KindYubiKeyPQ, KindYubiKeyMLDSA44} {
 		files, _ := filepath.Glob(nimble.RepoFile("keys", kind, "*.pub"))
 		sort.Strings(files)
 		for _, f := range files {
 			line, _, _ := strings.Cut(nimble.ReadTrim(f), "\n") // one key per file: further lines are not trusted
 			k := Parse(line)
 			k.Kind, k.Name = kind, strings.TrimSuffix(filepath.Base(f), ".pub")
-			if kind == "enclave" || kind == KindPQ {
+			if kind == "enclave" || kind == KindPQ || kind == KindMLDSA44 {
 				if i := strings.LastIndex(k.Name, "-"); i > 0 {
 					k.Machine, k.Label = k.Name[:i], k.Name[i+1:]
 				}

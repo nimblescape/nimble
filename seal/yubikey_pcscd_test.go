@@ -105,4 +105,21 @@ func TestYubiKeyPQThroughPCSCD(t *testing.T) {
 	if err := k.Public().Verify(data, sig); err != nil {
 		t.Fatal(err)
 	}
+
+	// the ssh-mldsa44-ed25519 key, sealed for the same sealing key
+	hmacOf := func([]byte) ([]byte, error) { return append([]byte(nil), hmac...), nil }
+	k44, err := y.CreateMLDSA44Ed25519(k, pin, hmacOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig, err = y.SignMLDSA44Ed25519(k44, pin, hmacOf, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := k44.Public().Verify(data, sig); err != nil {
+		t.Fatal(err)
+	}
+	k44.Serial++
+	if _, err := y.SignMLDSA44Ed25519(k44, pin, hmacOf, data); err == nil {
+		t.Fatal("signed with the key of another YubiKey")
+	}
 }

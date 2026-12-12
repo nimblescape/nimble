@@ -61,7 +61,7 @@ func newList() *cobra.Command {
 			local := map[string]bool{}
 			if runtime.GOOS == "darwin" {
 				for _, d := range c.Domains {
-					for _, path := range append(keys.DailyIdentities(d.Label), keys.PQPath(d.Label)) {
+					for _, path := range append(keys.DailyIdentities(d.Label), keys.PQPath(d.Label), keys.MLDSA44Path(d.Label)) {
 						if p := keys.Parse(nimble.ReadTrim(path + ".pub")); p.Key != "" {
 							local[p.ID()] = true
 						}
@@ -82,7 +82,7 @@ func newList() *cobra.Command {
 					}
 				}
 				for _, k := range keys.PostQuantum(d) {
-					if k.Kind == keys.KindPQ { // the YubiKeys' are listed with the backups
+					if k.Kind == keys.KindPQ || k.Kind == keys.KindMLDSA44 { // the YubiKeys' are listed with the backups
 						fmt.Printf("  %-36s %s%s\n", k.Kind+"/"+k.Name, k.Type+" (used where ssh and sshd know the type)", mark(k))
 					}
 				}
@@ -92,7 +92,7 @@ func newList() *cobra.Command {
 				switch k.Kind {
 				case "yubikey":
 					fmt.Printf("  %-36s %s%s\n", k.Kind+"/"+k.Name, k.Type, mark(k))
-				case keys.KindYubiKeyPQ:
+				case keys.KindYubiKeyPQ, keys.KindYubiKeyMLDSA44:
 					fmt.Printf("  %-36s %s%s\n", k.Kind+"/"+k.Name, k.Type+" (used where ssh and sshd know the type)", mark(k))
 				}
 			}
@@ -170,12 +170,16 @@ func newEnclave() *cobra.Command {
 			(nimble update all --yubikey). Without a domain: the default domain (the first in
 			nimble.yaml), which every host without a domain: line belongs to.
 
-			The Mac also gets a post-quantum key for the label, once: ssh-mldsa87-p384, ML-DSA-87
-			in the Secure Enclave and P-384 sealed there with ML-KEM-1024 + P-256
-			(~/.ssh/id_mldsa87_p384_<label>, keys/pq/). Touch ID confirms each use, as for the
-			daily key; nimble agent signs with it. Every host authorizes it, and ssh offers it
-			first when the ssh of this Mac knows the type: a host whose OpenSSH knows it too
-			takes it, any other one gets the daily key next.
+			The Mac also gets two post-quantum keys for the label, once each:
+			  - ssh-mldsa87-p384: ML-DSA-87 in the Secure Enclave, and P-384 sealed there with
+			    ML-KEM-1024 + P-256 (~/.ssh/id_mldsa87_p384_<label>, keys/pq/).
+			  - ssh-mldsa44-ed25519: ML-DSA-44 + Ed25519, made by nimble and sealed in the Secure
+			    Enclave with ML-KEM-1024 + P-256, because the enclave has neither
+			    (~/.ssh/id_mldsa44_ed25519_<label>, keys/mldsa44-ed25519/).
+			Touch ID confirms each use, as for the daily key; nimble agent signs with them. A host
+			authorizes only the keys of the highest level that its sshd accepts: ssh-mldsa87-p384,
+			else ssh-mldsa44-ed25519, else Ed25519. ssh offers each of them in this order when
+			the ssh of this Mac knows its type.
 		`),
 		Example: heredoc.Doc(`
 			nimble key enclave                              # the default domain
@@ -235,9 +239,7 @@ func newEnclave() *cobra.Command {
 			if added {
 				made = append(made, "enclave/"+machine)
 			}
-			if postQuantumKey(label, machine) {
-				made = append(made, keys.KindPQ+"/"+machine)
-			}
+			made = append(made, postQuantumKeys(label, machine)...)
 			if len(made) == 0 {
 				return nil
 			}
@@ -375,8 +377,8 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 		return err
 	}
 	what := "renew enclave/" + machine
-	if postQuantumKey(label, machine) {
-		what += ", add " + keys.KindPQ + "/" + machine
+	for _, m := range postQuantumKeys(label, machine) {
+		what += ", add " + m
 	}
 	if err := nimble.Record("keys: "+what, "keys"); err != nil {
 		return err
@@ -429,47 +431,101 @@ func dropOldKey(c *config.Config, label, key string) error {
 	return keys.EndHandover(key)
 }
 
-// postQuantumKey makes this Mac's post-quantum key for label, once, and adds it to keys/pq/
-// as machine. It reports whether keys/ changed. Without macOS 26 or the Xcode Command Line
-// Tools it says why and goes on: the daily key works alone.
-func postQuantumKey(label, machine string) bool {
-	l, err := keys.LoadPQ(label)
+// macPQKey is one kind of post-quantum key of a Mac: its inventory folder, its type, how it
+// is kept, and its file path for a label (without .pub or .enclave).
+type macPQKey struct {
+	kind, typ, how string
+	path           func(label string) string
+	// load reads the key for label and returns how to (re)write its public key line
+	load func(label string) (writePublic func(comment string) error, err error)
+	// create makes the key for label with the enclave helper and saves it, with comment
+	create func(h seal.Helper, label, comment string) error
+}
+
+// macPQKeys are the post-quantum keys of a Mac, the highest standard first.
+var macPQKeys = []macPQKey{
+	{
+		kind: keys.KindPQ, typ: seal.CompositeType, path: keys.PQPath,
+		how: "ML-DSA-87 in the Secure Enclave, P-384 sealed there with ML-KEM-1024 + P-256",
+		load: func(label string) (func(string) error, error) {
+			l, err := keys.LoadPQ(label)
+			return func(comment string) error { return keys.WritePQPublic(l, comment) }, err
+		},
+		create: func(h seal.Helper, label, comment string) error {
+			k, err := h.Create()
+			if err != nil {
+				return err
+			}
+			return keys.SavePQ(label, k, comment)
+		},
+	},
+	{
+		kind: keys.KindMLDSA44, typ: seal.MLDSA44Ed25519Type, path: keys.MLDSA44Path,
+		how: "ML-DSA-44 + Ed25519, sealed in the Secure Enclave with ML-KEM-1024 + P-256",
+		load: func(label string) (func(string) error, error) {
+			l, err := keys.LoadMLDSA44(label)
+			return func(comment string) error { return keys.WriteMLDSA44Public(l, comment) }, err
+		},
+		create: func(h seal.Helper, label, comment string) error {
+			k, err := h.CreateMLDSA44Ed25519()
+			if err != nil {
+				return err
+			}
+			return keys.SaveMLDSA44(label, k, comment)
+		},
+	},
+}
+
+// postQuantumKeys makes this Mac's post-quantum keys for label (macPQKeys), each once, and adds
+// them to keys/ as machine. It returns the keys it added there (<kind>/<machine>). Without
+// macOS 26 or the Xcode Command Line Tools it says why and goes on: the daily key works
+// alone.
+func postQuantumKeys(label, machine string) []string {
+	var added []string
+	for _, pk := range macPQKeys {
+		if pk.make(label, machine) {
+			added = append(added, pk.kind+"/"+machine)
+		}
+	}
+	return added
+}
+
+// make makes the key for label, once, and adds it to keys/<kind>/ as machine. It reports
+// whether keys/ changed.
+func (pk macPQKey) make(label, machine string) bool {
+	writePublic, err := pk.load(label)
 	switch {
 	case err == nil:
-		if err := keys.WritePQPublic(l, machine); err != nil {
-			nimble.Warn("post-quantum key: " + err.Error())
+		if err := writePublic(machine); err != nil {
+			nimble.Warn(pk.typ + " key: " + err.Error())
 			return false
 		}
 	case errors.Is(err, seal.ErrOldHelperKey):
-		nimble.Warn("post-quantum key: " + err.Error() + ": rm " + nimble.Tilde(keys.PQPath(label)) + ".enclave " +
-			nimble.Tilde(keys.PQPath(label)) + ".pub, then nimble key enclave")
+		nimble.Warn(pk.typ + " key: " + err.Error() + ": rm " + nimble.Tilde(pk.path(label)) + ".enclave " +
+			nimble.Tilde(pk.path(label)) + ".pub, then nimble key enclave")
 		return false
 	case !errors.Is(err, os.ErrNotExist):
-		nimble.Warn("post-quantum key: " + err.Error() + " — left as it is")
+		nimble.Warn(pk.typ + " key: " + err.Error() + " — left as it is")
 		return false
 	default:
 		if v := seal.MacOSMajor(); v < 26 {
-			nimble.Step("no post-quantum key: it needs macOS 26 or later (this Mac: " + nimble.Output("sw_vers", "-productVersion") + ")")
+			nimble.Step("no " + pk.typ + " key: it needs macOS 26 or later (this Mac: " + nimble.Output("sw_vers", "-productVersion") + ")")
 			return false
 		}
 		h, err := seal.EnclaveHelper()
 		if err != nil {
-			nimble.Warn("no post-quantum key: the enclave helper didn't build (xcode-select --install): " + err.Error())
+			nimble.Warn("no " + pk.typ + " key: the enclave helper didn't build (xcode-select --install): " + err.Error())
 			return false
 		}
-		nimble.Step("create the post-quantum key " + nimble.Tilde(keys.PQPath(label)) + " (" + seal.CompositeType + ": ML-DSA-87 in the Secure Enclave, P-384 sealed there with ML-KEM-1024 + ECC)")
-		k, err := h.Create()
-		if err == nil {
-			err = keys.SavePQ(label, k, machine)
-		}
-		if err != nil {
-			nimble.Warn("no post-quantum key: " + err.Error())
+		nimble.Step("create the post-quantum key " + nimble.Tilde(pk.path(label)) + " (" + pk.typ + ": " + pk.how + ")")
+		if err := pk.create(h, label, machine); err != nil {
+			nimble.Warn("no " + pk.typ + " key: " + err.Error())
 			return false
 		}
 	}
-	added, err := addToRepo(keys.PQPath(label)+".pub", keys.KindPQ, machine)
+	added, err := addToRepo(pk.path(label)+".pub", pk.kind, machine)
 	if err != nil {
-		nimble.Warn("post-quantum key: " + err.Error())
+		nimble.Warn(pk.typ + " key: " + err.Error())
 		return false
 	}
 	return added
@@ -511,13 +567,17 @@ func newYubikey() *cobra.Command {
 			YubiKey that carries a nimble key already is registered as it is, not overwritten.
 			This key is ssh-ed25519-sk (Ed25519).
 
-			On Linux, the YubiKey also gets a post-quantum key, ssh-mldsa87-p384 (ML-DSA-87 +
-			ECDSA P-384), in keys/yubikey-pq/: P-384 in PIV slot 9a (PIN once, touch for every
-			signature), and the ML-DSA-87 key sealed for this YubiKey with HPKE ML-KEM-1024 +
-			P-384 (ML-KEM-1024 from the hmac-secret of a FIDO2 credential, P-384 in PIV slot
-			9d). nimble talks to the PIV part through pcscd. A PIV PIN or PUK that still has
-			its factory value is replaced first. A YubiKey registered before gets its
-			post-quantum key when you run nimble key yubikey <name> again on Linux.
+			On Linux, the YubiKey also gets two post-quantum keys:
+			  - ssh-mldsa87-p384 (ML-DSA-87 + ECDSA P-384), in keys/yubikey-pq/: P-384 in PIV
+			    slot 9a (PIN once, touch for every signature), and the ML-DSA-87 key sealed for
+			    this YubiKey with HPKE ML-KEM-1024 + P-384 (ML-KEM-1024 from the hmac-secret of
+			    a FIDO2 credential, P-384 in PIV slot 9d).
+			  - ssh-mldsa44-ed25519 (ML-DSA-44 + Ed25519), in keys/yubikey-mldsa44-ed25519/:
+			    made by nimble and sealed for the same ML-KEM-1024 + P-384 key (FIDO2 PIN and
+			    one touch for every signature).
+			nimble talks to the PIV part through pcscd. A PIV PIN or PUK that still has its
+			factory value is replaced first. A YubiKey registered before gets the post-quantum
+			keys it lacks when you run nimble key yubikey <name> again on Linux.
 
 			Every host trusts every registered backup after the next nimble update all. To
 			reach the hosts with a backup — on a new workstation, or when the daily key is lost
@@ -589,10 +649,12 @@ func newYubikey() *cobra.Command {
 				}
 				var ok bool
 				if nimble.Exists(nimble.RepoFile("keys", "yubikey", name+".pub")) {
-					if _, err := keys.LoadYubiKeyPQ(name); err == nil || runtime.GOOS != "linux" {
+					_, errPQ := keys.LoadYubiKeyPQ(name)
+					_, err44 := keys.LoadYubiKeyMLDSA44(name)
+					if (errPQ == nil && err44 == nil) || runtime.GOOS != "linux" {
 						return fmt.Errorf("keys/yubikey/%s.pub exists — another name, or nimble key remove %s first", name, name)
 					}
-					nimble.Step("'" + name + "' is registered: it gets its post-quantum key now")
+					nimble.Step("'" + name + "' is registered: it gets the post-quantum keys it lacks now")
 					plugIn(name)
 					ok = yubikeyPQ(name)
 				} else {
@@ -850,15 +912,17 @@ func newRemove() *cobra.Command {
 		Use: "remove <name>", Short: "Remove a key from the registry (lost YubiKey, old Mac)", Args: cobra.MaximumNArgs(1),
 		Long: heredoc.Doc(`
 			Remove a key from keys/, and from every host at its next nimble update. The name of a
-			Mac's daily key (<machine>-<label>) also removes the post-quantum key of that Mac and
-			label; pq/<machine>-<label> removes only the post-quantum key. The name of a YubiKey also
-			removes its post-quantum key (yubikey-pq/<name>, with its record). The last key that a
-			domain trusts is refused.
+			Mac's daily key (<machine>-<label>) also removes the post-quantum keys of that Mac and
+			label: pq/<machine>-<label> (ssh-mldsa87-p384) and mldsa44-ed25519/<machine>-<label>
+			(ssh-mldsa44-ed25519). Each of these names removes only its own key. The name of a
+			YubiKey also removes its post-quantum keys, yubikey-pq/<name> (ssh-mldsa87-p384) and
+			yubikey-mldsa44-ed25519/<name> (ssh-mldsa44-ed25519), each with its record. The last
+			key that a domain trusts is refused.
 		`),
 		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 			var out []string
 			for _, k := range keys.Repo() {
-				if k.Kind == keys.KindPQ || k.Kind == keys.KindYubiKeyPQ {
+				if qualified(k.Kind) {
 					out = append(out, k.Kind+"/"+k.Name+"\t"+k.Kind)
 				} else {
 					out = append(out, k.Name+"\t"+k.Kind)
@@ -889,8 +953,8 @@ func newRemove() *cobra.Command {
 				if err := os.Remove(t.Path()); err != nil {
 					return err
 				}
-				if t.Kind == keys.KindYubiKeyPQ { // its record goes with it
-					if err := os.Remove(keys.YubiKeyPQPath(t.Name) + ".yubikey"); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if record := yubikeyRecord(t); record != "" { // its record goes with it
+					if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
 						return err
 					}
 				}
@@ -909,12 +973,34 @@ func newRemove() *cobra.Command {
 	}
 }
 
-// keyNames are the names nimble key remove takes: a post-quantum key as pq/<name>, because
-// its name is the name of its Mac's daily key.
+// qualified reports whether nimble key remove names a key of kind as <kind>/<name>: the
+// post-quantum keys, whose names are the names of their Mac's daily key or of their YubiKey.
+func qualified(kind string) bool {
+	switch kind {
+	case keys.KindPQ, keys.KindMLDSA44, keys.KindYubiKeyPQ, keys.KindYubiKeyMLDSA44:
+		return true
+	}
+	return false
+}
+
+// yubikeyRecord is the file of the record that goes with the post-quantum key k of a YubiKey,
+// or "" for any other key.
+func yubikeyRecord(k keys.Public) string {
+	switch k.Kind {
+	case keys.KindYubiKeyPQ:
+		return keys.YubiKeyPQPath(k.Name) + ".yubikey"
+	case keys.KindYubiKeyMLDSA44:
+		return keys.YubiKeyMLDSA44Path(k.Name) + ".yubikey"
+	}
+	return ""
+}
+
+// keyNames are the names nimble key remove takes: a post-quantum key as <kind>/<name>
+// (qualified).
 func keyNames() []string {
 	var names []string
 	for _, k := range keys.Repo() {
-		if k.Kind == keys.KindPQ || k.Kind == keys.KindYubiKeyPQ {
+		if qualified(k.Kind) {
 			names = append(names, k.Kind+"/"+k.Name)
 		} else {
 			names = append(names, k.Name)

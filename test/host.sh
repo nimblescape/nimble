@@ -25,11 +25,12 @@ ssh-keygen -q -t ed25519 -N "" -C host-test -f "$work/key"
 
 # the snapshot a workstation would send for the host "devbox"
 snap=$work/snap
-mkdir -p "$snap"/{hosts,templates,toolchain,keys/yubikey,keys/pq}
+mkdir -p "$snap"/{hosts,templates,toolchain,keys/yubikey,keys/pq,keys/mldsa44-ed25519}
 cp -R pkg/skeleton/files/shell "$snap/shell"
 cp pkg/skeleton/files/toolchain/pins.yaml "$snap/toolchain/"
 cp "$work/key.pub" "$snap/keys/yubikey/test.pub"
-cp seal/testdata/composite/openssh.pub "$snap/keys/pq/mac-ssh.pub" # a post-quantum key (its private half is gone)
+cp seal/testdata/composite/openssh.pub "$snap/keys/pq/mac-ssh.pub" # post-quantum keys (their private halves are gone)
+cp seal/testdata/mldsa44-ed25519/openssh.pub "$snap/keys/mldsa44-ed25519/mac-ssh.pub"
 printf 'address: devbox.example.com\nuser: debian\ntools: []\nservices:\n  - service: claude\n    repo: owner/app\n    state: enabled\n' >"$snap/hosts/devbox.yaml"
 printf 'description: no tools\ntools: []\n' >"$snap/templates/plain.yaml"
 printf 'format: 2\ndefaultTemplate: plain\ndomains:\n  main:\n    label: ssh\nlinks: []\n' >"$snap/nimble.yaml"
@@ -46,11 +47,19 @@ for image in "${images[@]}"; do
   echo "=== $image ($platform)"
   docker run -d --rm --platform "$platform" --name "$name" "$image" sleep 3600 >/dev/null
   root 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo openssh-server openssh-client git ca-certificates >/dev/null 2>&1' || fail "apt"
-  root 'id debian >/dev/null 2>&1 || useradd -m -s /bin/bash debian; echo "debian:host-test-password" | chpasswd; usermod -aG sudo debian; useradd -m -s /bin/bash other; usermod -aG sudo other; mkdir -p /run/sshd; ssh-keygen -A >/dev/null'
+  root 'id debian >/dev/null 2>&1 || useradd -m -s /bin/bash debian; echo "debian:host-test-password" | chpasswd; usermod -aG sudo debian; useradd -m -s /bin/bash other; usermod -aG sudo other; mkdir -p -m 755 /run/sshd; chmod 755 /run/sshd; ssh-keygen -A >/dev/null'
   root 'mkdir -p /home/debian/.local/bin /home/debian/.nimble'
   docker cp "$work/nimble" "$name":/home/debian/.local/bin/nimble
   docker cp "$snap/." "$name":/home/debian/.nimble/
   docker cp "$work/key" "$name":/home/debian/key
+  # where the OpenSSH of the release makes ssh-mldsa44-ed25519 keys, a software key of the type
+  # stands in for the YubiKey's one, and logs in
+  has44=no
+  root 'ssh -Q key | grep -qx ssh-mldsa44-ed25519' && has44=yes
+  if [ $has44 = yes ]; then
+    root 'ssh-keygen -q -t mldsa44-ed25519 -N "" -C host-test-44 -f /home/debian/key44 && mkdir -p /home/debian/.nimble/keys/yubikey-mldsa44-ed25519 &&
+      cp /home/debian/key44.pub /home/debian/.nimble/keys/yubikey-mldsa44-ed25519/test.pub' || fail "ssh-keygen -t mldsa44-ed25519"
+  fi
   root 'chown -R debian:debian /home/debian && chmod 600 /home/debian/key'
   n='~/.local/bin/nimble'
 
@@ -67,37 +76,50 @@ for image in "${images[@]}"; do
   root 'test "$(cut -d" " -f1 /usr/local/share/pam_rssh.version)" = "'"$(cat pkg/harden/module/VERSION)"'"' || fail "pam_rssh marker"
   root 'id -nG other | grep -qvw sudo' || fail "other is still in group sudo"
   ok "sshd, PAM, keys, sudo group"
-  # a host takes the post-quantum ssh key once its own OpenSSH knows the type: this line, in
+  # a host takes a post-quantum ssh key once its own OpenSSH knows the type: this line, in
   # the weekly Distros run too, shows when a supported release does
-  pq=no
-  root 'sshd -T 2>/dev/null | grep -i "^pubkeyacceptedalgorithms " | cut -d" " -f2 | tr , "\n" | grep -qx ssh-mldsa87-p384' && pq=yes
-  info="$(root 'ssh -V 2>&1'), accepts ssh-mldsa87-p384: $pq"
+  accepts() { root 'sshd -T 2>/dev/null | grep -i "^pubkeyacceptedalgorithms " | cut -d" " -f2 | tr , "\n" | grep -qx '"$1"; }
+  pq=no pq44=no
+  accepts ssh-mldsa87-p384 && pq=yes
+  accepts ssh-mldsa44-ed25519 && pq44=yes
+  level=ssh-ed25519
+  if [ $pq = yes ]; then level=ssh-mldsa87-p384; elif [ $pq44 = yes ]; then level=ssh-mldsa44-ed25519; fi
+  info="$(root 'ssh -V 2>&1'), accepts ssh-mldsa87-p384: $pq, ssh-mldsa44-ed25519: $pq44"
   echo "  info $info"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- \`$image\` $arch: $info" >>"$GITHUB_STEP_SUMMARY"
   # authorized_keys holds only the keys of the highest standard sshd takes: ML-DSA-87 + ECDSA
-  # P-384 once its OpenSSH has ssh-mldsa87-p384, else Ed25519; pam_rssh (sudo) always the
-  # Ed25519 keys, because it has no ML-DSA
+  # P-384 once its OpenSSH has ssh-mldsa87-p384, else ML-DSA-44 + Ed25519 once it has
+  # ssh-mldsa44-ed25519, else Ed25519; pam_rssh (sudo) always the Ed25519 keys, because it
+  # has no ML-DSA
   ak=/home/debian/.ssh/authorized_keys
-  if [ $pq = yes ]; then
-    root "grep -q '^ssh-mldsa87-p384 ' $ak && ! grep -q '^ssh-ed25519 \|^sk-' $ak" || fail "authorized_keys: want only ssh-mldsa87-p384 keys"
-  else
-    root "grep -q '^ssh-ed25519 ' $ak && ! grep -q '^ssh-mldsa87-p384 ' $ak" || fail "authorized_keys: want only Ed25519 keys"
-  fi
+  types=$(root "sed -n '/nimble keys/,\$p' $ak" | awk '/^[a-z]/ { print $1 }' | sort -u | xargs)
+  [ "$types" = $level ] || fail "authorized_keys has the types $types, want only $level"
   root 'grep -q "^ssh-ed25519 " /etc/security/authorized_keys/debian.keys && ! grep -q mldsa /etc/security/authorized_keys/debian.keys' || fail "sudo keys: want the Ed25519 keys"
   root '/usr/sbin/sshd -p 2222 -o PidFile=/tmp/sshd-pq.pid -E /tmp/sshd-pq.log' || fail "sshd on port 2222"
-  login=no
-  user 'ssh -p 2222 -i ~/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true' && login=yes
+  login() { user 'ssh -p 2222 -i '"$1"' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true 2>/dev/null'; }
+  login=no login44=no
+  login '~/key' && login=yes
+  [ $has44 = no ] || ! login '~/key44' || login44=yes
   # the host keys: sshd offers only one type of them, although it has ECDSA and RSA keys too
-  hostkeys=$(root 'ssh-keyscan -p 2222 127.0.0.1 2>/dev/null' | awk '{ print $2 }' | sort -u | xargs)
+  hostkeys=$(root 'ssh-keyscan -p 2222 127.0.0.1 2>/dev/null' | awk '!/^#/ { print $2 }' | sort -u | xargs)
   root 'kill "$(cat /tmp/sshd-pq.pid)"'
-  if [ $pq = yes ]; then
-    [ $login = no ] || fail "the Ed25519 key logs in where sshd takes ssh-mldsa87-p384"
-    case $hostkeys in ssh-mldsa87-p384 | ssh-ed25519) ;; *) fail "sshd offers the host keys $hostkeys, want one type" ;; esac
-  else
-    [ $login = yes ] || { root 'cat /tmp/sshd-pq.log'; fail "login with the Ed25519 key"; }
-    [ "$hostkeys" = ssh-ed25519 ] || fail "sshd offers the host keys $hostkeys, want ssh-ed25519 only"
-  fi
-  ok "only the highest standard sshd takes ($( [ $pq = yes ] && echo ssh-mldsa87-p384 || echo Ed25519)): authorized_keys, the login, the host key ($hostkeys)"
+  case $level in
+    ssh-mldsa87-p384)
+      [ $login = no ] || fail "the Ed25519 key logs in where sshd takes ssh-mldsa87-p384"
+      [ $login44 = no ] || fail "the ssh-mldsa44-ed25519 key logs in where sshd takes ssh-mldsa87-p384"
+      case $hostkeys in ssh-mldsa87-p384 | ssh-mldsa44-ed25519 | ssh-ed25519) ;; *) fail "sshd offers the host keys $hostkeys, want one type" ;; esac
+      ;;
+    ssh-mldsa44-ed25519)
+      [ $login = no ] || fail "the Ed25519 key logs in where sshd takes ssh-mldsa44-ed25519"
+      [ $login44 = yes ] || { root 'cat /tmp/sshd-pq.log'; fail "login with the ssh-mldsa44-ed25519 key"; }
+      [ "$hostkeys" = ssh-mldsa44-ed25519 ] || fail "sshd offers the host keys $hostkeys, want ssh-mldsa44-ed25519 only"
+      ;;
+    *)
+      [ $login = yes ] || { root 'cat /tmp/sshd-pq.log'; fail "login with the Ed25519 key"; }
+      [ "$hostkeys" = ssh-ed25519 ] || fail "sshd offers the host keys $hostkeys, want ssh-ed25519 only"
+      ;;
+  esac
+  ok "only the highest standard sshd takes ($level): authorized_keys ($types), the login, the host key ($hostkeys)"
 
   # 2. the module: sudo through the agent (no password), the password without it, nothing else
   # (not sudo -n: it gives up before PAM is asked)

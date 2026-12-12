@@ -67,11 +67,13 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 	if !hasBad(f, "sshd") {
 		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, only nimble's key exchanges, host keys and user keys")
 	}
-	// the backup: where sshd takes only ML-DSA-87 + ECDSA P-384, a YubiKey needs a key of it
-	if known, err := sshKnows(); err == nil && slices.Equal(UserKeyTypes(known), SSHDUserKeys[0]) {
-		only := "sshd here takes only " + strings.Join(SSHDUserKeys[0], ", ")
-		if keys.HasYubiKeyPQ() {
-			add(true, "backup", only+": a YubiKey backup has a key of it (keys/"+keys.KindYubiKeyPQ+"/)")
+	// the backup: where sshd takes only a level above Ed25519 (ML-DSA-87 + ECDSA P-384, or
+	// ML-DSA-44 + Ed25519), a YubiKey needs a key of it
+	if known, err := sshKnows(); err == nil && len(UserKeyTypes(known)) > 0 && !slices.Contains(UserKeyTypes(known), "ssh-ed25519") {
+		types := UserKeyTypes(known)
+		only := "sshd here takes only " + strings.Join(types, ", ")
+		if keys.BackupHas(types) {
+			add(true, "backup", only+": a YubiKey backup has a key of it")
 		} else {
 			add(false, "backup", only+", and no YubiKey backup has the type yet: only the Macs log in (nimble key yubikey <name> on Linux gives a YubiKey one)")
 		}

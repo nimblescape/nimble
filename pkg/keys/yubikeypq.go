@@ -1,10 +1,9 @@
 package keys
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -43,17 +42,9 @@ func (y YubiKeyPQ) Blob() []byte { return y.Key.Public().Blob() }
 // LoadYubiKeyPQ reads the post-quantum key of the YubiKey name. An error that matches
 // os.ErrNotExist means there is none.
 func LoadYubiKeyPQ(name string) (YubiKeyPQ, error) {
-	file := YubiKeyPQPath(name) + ".yubikey"
-	b, err := os.ReadFile(file)
+	k, err := loadRecord[seal.YubiKeyPQ](YubiKeyPQPath(name) + ".yubikey")
 	if err != nil {
 		return YubiKeyPQ{}, err
-	}
-	var k seal.YubiKeyPQ
-	if err := json.Unmarshal(b, &k); err != nil {
-		return YubiKeyPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
-	}
-	if err := k.Check(); err != nil {
-		return YubiKeyPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
 	}
 	return YubiKeyPQ{Name: name, Key: k}, nil
 }
@@ -86,11 +77,11 @@ func SaveYubiKeyPQ(name string, k seal.YubiKeyPQ) error {
 	return writePublic(YubiKeyPQPath(name)+".pub", seal.CompositeType, k.Public().Blob(), "yubikey-"+name) // as its Ed25519 key
 }
 
-// HasYubiKeyPQ reports whether a YubiKey backup has a post-quantum key in the inventory (on a
+// BackupHas reports whether a YubiKey backup has a key of one of types in the inventory (on a
 // host: in the snapshot nimble sent).
-func HasYubiKeyPQ() bool {
+func BackupHas(types []string) bool {
 	for _, k := range Repo() {
-		if k.Kind == KindYubiKeyPQ && k.Type == seal.CompositeType {
+		if (k.Kind == "yubikey" || k.Kind == KindYubiKeyPQ || k.Kind == KindYubiKeyMLDSA44) && slices.Contains(types, k.Type) {
 			return true
 		}
 	}
