@@ -51,7 +51,8 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 			add(false, "sshd", "sshd -T failed — the config may not even load: "+err.Error())
 			break
 		}
-		for _, bad := range append(SSHDViolations(string(out), want), KexViolations(string(out))...) {
+		bads := append(SSHDViolations(string(out), want), KexViolations(string(out))...)
+		for _, bad := range append(bads, KeyViolations(string(out))...) {
 			if who[bad] == nil {
 				order = append(order, bad)
 			}
@@ -62,7 +63,7 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 		add(false, "sshd", bad+" (for "+strings.Join(who[bad], ", ")+")"+culprit(strings.Fields(bad)[0]))
 	}
 	if !hasBad(f, "sshd") {
-		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, post-quantum key exchange only")
+		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, post-quantum key exchange only, Ed25519 and post-quantum keys only")
 	}
 
 	// accounts
@@ -157,6 +158,39 @@ func KexViolations(out string) []string {
 		return nil
 	}
 	return []string{"kexalgorithms " + strings.Join(classical, ",") + ", want post-quantum hybrids only"}
+}
+
+// KeyViolations reads the host key and user key types sshd -T takes and reports the classical
+// ones (ClassicalKeys): ECDSA, P-256 among them, and RSA. Ed25519 and the post-quantum types
+// stay.
+func KeyViolations(out string) []string {
+	var bad []string
+	for _, l := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if !ok || !strings.EqualFold(k, "hostkeyalgorithms") && !strings.EqualFold(k, "pubkeyacceptedalgorithms") {
+			continue
+		}
+		var classical []string
+		for _, a := range strings.Split(strings.TrimSpace(v), ",") {
+			if a != "" && ClassicalKey(a) {
+				classical = append(classical, a)
+			}
+		}
+		if len(classical) > 0 {
+			bad = append(bad, strings.ToLower(k)+" "+strings.Join(classical, ",")+", want Ed25519 and post-quantum key types only")
+		}
+	}
+	return bad
+}
+
+// ClassicalKey reports whether an ssh key type is one of ClassicalKeys.
+func ClassicalKey(name string) bool {
+	for _, p := range ClassicalKeys {
+		if ok, _ := filepath.Match(p, name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // PostQuantumKex reports whether a key exchange of OpenSSH is a post-quantum hybrid:

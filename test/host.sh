@@ -82,8 +82,11 @@ for image in "${images[@]}"; do
   user 'ssh -p 2222 -i ~/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true' ||
     { root 'cat /tmp/sshd-pq.log'; fail "login next to the post-quantum key"; }
   root 'grep -q "Accepted publickey for debian" /tmp/sshd-pq.log && ! grep -qi mldsa /tmp/sshd-pq.log' || { root 'cat /tmp/sshd-pq.log'; fail "sshd's log"; }
+  # the host keys: sshd offers only its Ed25519 key, although it has ECDSA and RSA keys too
+  hostkeys=$(root 'ssh-keyscan -p 2222 127.0.0.1 2>/dev/null' | awk '{ print $2 }' | sort -u | xargs)
   root 'kill "$(cat /tmp/sshd-pq.pid)"'
-  ok "post-quantum key: authorized for the login only, the next key logs in"
+  [ "$hostkeys" = ssh-ed25519 ] || fail "sshd offers the host keys $hostkeys, want ssh-ed25519 only"
+  ok "post-quantum key: authorized for the login only, the next key logs in; Ed25519 host key only"
 
   # 2. the module: sudo through the agent (no password), the password without it, nothing else
   # (not sudo -n: it gives up before PAM is asked)
