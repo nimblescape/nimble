@@ -13,6 +13,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"time"
 )
 
 // Key is a P-384 key in a slot.
@@ -417,4 +422,61 @@ func next(b []byte, tag byte) (value, rest []byte, ok bool) {
 func untlv(b []byte, tag byte) ([]byte, bool) {
 	v, rest, ok := next(b, tag)
 	return v, ok && len(rest) == 0
+}
+
+// VPCD connects the card to vsmartcard's virtual reader (vpcd, in pcscd) at addr, usually
+// 127.0.0.1:35963, and answers it until the connection ends: every message is a 2-byte
+// length and the data; one byte is a command (0 power off, 1 power on, 2 reset, 4 ATR),
+// more bytes are an APDU. It returns when vpcd has asked for the ATR, so pcscd knows the
+// card. mu orders the card's use with the test's.
+func (c *Card) VPCD(addr string, mu *sync.Mutex) (io.Closer, error) {
+	var conn net.Conn
+	var err error
+	for range 50 {
+		if conn, err = net.Dial("tcp", addr); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ready := make(chan struct{})
+	var once sync.Once
+	go func() {
+		for {
+			var n [2]byte
+			if _, err := io.ReadFull(conn, n[:]); err != nil {
+				return
+			}
+			msg := make([]byte, binary.BigEndian.Uint16(n[:]))
+			if _, err := io.ReadFull(conn, msg); err != nil {
+				return
+			}
+			var out []byte
+			mu.Lock()
+			switch {
+			case len(msg) == 1 && msg[0] == 4:
+				out = []byte{0x3b, 0xfd, 0x13, 0x00, 0x00, 0x81, 0x31, 0xfe, 0x15, 0x80, 0x73, 0xc0, 0x21, 0xc0, 0x57, 0x59, 0x75, 0x62, 0x69, 0x4b, 0x65, 0x79, 0x40}
+			case len(msg) == 1:
+				c.Reset()
+			default:
+				out, _ = c.Transmit(msg)
+			}
+			mu.Unlock()
+			if out != nil {
+				conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(out))), out...))
+				if len(msg) == 1 {
+					once.Do(func() { close(ready) })
+				}
+			}
+		}
+	}()
+	select {
+	case <-ready:
+		return conn, nil
+	case <-time.After(10 * time.Second):
+		conn.Close()
+		return nil, errors.New("vpcd did not ask the card for its ATR")
+	}
 }

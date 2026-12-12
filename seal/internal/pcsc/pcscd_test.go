@@ -8,15 +8,14 @@ package pcsc
 //
 //	apt install pcscd vsmartcard-vpcd && pcscd
 //	go test -tags pcscd ./seal/internal/pcsc
+//
+// test/pcscd.sh runs it in a container per release.
 
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha512"
-	"encoding/binary"
-	"io"
 	"math/big"
-	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -26,66 +25,14 @@ import (
 	"github.com/nimblescape/nimble/seal/internal/piv/pivsim"
 )
 
-// virtualCard connects the simulated card to vpcd: every message is a 2-byte length and
-// the data; one byte is a command (0 power off, 1 power on, 2 reset, 4 ATR), more bytes
-// are an APDU. It returns when vpcd has asked the card for its ATR: pcscd then
-// knows the new card.
-func virtualCard(t *testing.T, sim *pivsim.Card, mu *sync.Mutex) {
-	t.Helper()
-	var conn net.Conn
-	var err error
-	for range 50 {
-		if conn, err = net.Dial("tcp", "127.0.0.1:35963"); err == nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if err != nil {
-		t.Skipf("no vpcd on port 35963: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	ready := make(chan struct{})
-	var once sync.Once
-	go func() {
-		for {
-			var n [2]byte
-			if _, err := io.ReadFull(conn, n[:]); err != nil {
-				return
-			}
-			msg := make([]byte, binary.BigEndian.Uint16(n[:]))
-			if _, err := io.ReadFull(conn, msg); err != nil {
-				return
-			}
-			var out []byte
-			mu.Lock()
-			switch {
-			case len(msg) == 1 && msg[0] == 4:
-				out = []byte{0x3b, 0xfd, 0x13, 0x00, 0x00, 0x81, 0x31, 0xfe, 0x15, 0x80, 0x73, 0xc0, 0x21, 0xc0, 0x57, 0x59, 0x75, 0x62, 0x69, 0x4b, 0x65, 0x79, 0x40}
-			case len(msg) == 1:
-				sim.Reset()
-			default:
-				out, _ = sim.Transmit(msg)
-			}
-			mu.Unlock()
-			if out != nil {
-				conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(out))), out...))
-				if len(msg) == 1 {
-					once.Do(func() { close(ready) })
-				}
-			}
-		}
-	}()
-	select {
-	case <-ready:
-	case <-time.After(10 * time.Second):
-		t.Fatal("vpcd did not ask the virtual card for its ATR")
-	}
-}
-
 func TestRealPCSCD(t *testing.T) {
 	sim := pivsim.New()
 	var mu sync.Mutex
-	virtualCard(t, sim, &mu)
+	conn, err := sim.VPCD("127.0.0.1:35963", &mu)
+	if err != nil {
+		t.Skipf("no vpcd: %v", err)
+	}
+	defer conn.Close()
 	ctx, err := Open(Socket())
 	if err != nil {
 		t.Fatal(err)
