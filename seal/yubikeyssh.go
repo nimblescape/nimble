@@ -26,6 +26,11 @@ import (
 // sealed seed opens only for its own key. The sealed seed is enc (ML-KEM-1024 ciphertext,
 // 1568 bytes, and an ephemeral P-384 point, 97 bytes) followed by the encrypted seed and the
 // AES-256-GCM tag: 1665 + 32 + 16 = 1713 bytes.
+//
+// The ML-KEM-1024 key and the key of slot 9d are the sealing key of the YubiKey. Its
+// ssh-mldsa44-ed25519 key (yubikeymldsa44.go) is sealed for the same sealing key, with its own
+// info. yubikeyKEM keeps the derivation of the first key, so that both use one FIDO2
+// credential.
 
 const yubikeySealInfo = "nimble yubikey ssh-mldsa87-p384 v1"
 
@@ -37,12 +42,12 @@ var (
 	yubikeyAEAD = hpke.AES256GCM()
 )
 
-func yubikeyInfo(blob []byte) []byte {
+func yubikeyInfo(info string, blob []byte) []byte {
 	h := sha512.Sum512(blob)
-	return append([]byte(yubikeySealInfo), h[:]...)
+	return append([]byte(info), h[:]...)
 }
 
-// yubikeyKEM derives the ML-KEM-1024 decapsulation key of a YubiKey ssh key from the
+// yubikeyKEM derives the ML-KEM-1024 decapsulation key of a YubiKey's sealing key from the
 // hmac-secret of its FIDO2 credential.
 func yubikeyKEM(hmacSecret []byte) (*mlkem.DecapsulationKey1024, error) {
 	if len(hmacSecret) != 32 {
@@ -62,6 +67,22 @@ func sealMLDSASeed(kemPublic, slotPublic, blob, seed []byte) ([]byte, error) {
 	if len(seed) != 32 {
 		return nil, errors.New("an ML-DSA-87 seed has 32 bytes")
 	}
+	return sealForYubiKey(yubikeySealInfo, kemPublic, slotPublic, blob, seed)
+}
+
+// openMLDSASeed opens a sealed seed with the ML-KEM-1024 decapsulation key and the key
+// agreement of slot 9d.
+func openMLDSASeed(dk *mlkem.DecapsulationKey1024, slot ecdh.KeyExchanger, blob, sealed []byte) ([]byte, error) {
+	if len(sealed) != SealedMLDSASize {
+		return nil, fmt.Errorf("a sealed ML-DSA-87 seed has %d bytes, not %d", SealedMLDSASize, len(sealed))
+	}
+	return openForYubiKey(yubikeySealInfo, dk, slot, blob, sealed)
+}
+
+// sealForYubiKey seals secret for the hybrid public key of a YubiKey (the ML-KEM-1024
+// encapsulation key and the P-384 point of slot 9d), with info followed by SHA-512 of the
+// ssh public key blob as the HPKE info.
+func sealForYubiKey(info string, kemPublic, slotPublic, blob, secret []byte) ([]byte, error) {
 	ek, err := mlkem.NewEncapsulationKey1024(kemPublic)
 	if err != nil {
 		return nil, fmt.Errorf("the ML-KEM-1024 key of the YubiKey: %w", err)
@@ -74,24 +95,21 @@ func sealMLDSASeed(kemPublic, slotPublic, blob, seed []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return hpke.Seal(pk, yubikeyKDF, yubikeyAEAD, yubikeyInfo(blob), seed)
+	return hpke.Seal(pk, yubikeyKDF, yubikeyAEAD, yubikeyInfo(info, blob), secret)
 }
 
-// openMLDSASeed opens a sealed seed with the ML-KEM-1024 decapsulation key and the key
-// agreement of slot 9d.
-func openMLDSASeed(dk *mlkem.DecapsulationKey1024, slot ecdh.KeyExchanger, blob, sealed []byte) ([]byte, error) {
-	if len(sealed) != SealedMLDSASize {
-		return nil, fmt.Errorf("a sealed ML-DSA-87 seed has %d bytes, not %d", SealedMLDSASize, len(sealed))
-	}
+// openForYubiKey opens what sealForYubiKey sealed, with the ML-KEM-1024 decapsulation key and
+// the key agreement of slot 9d.
+func openForYubiKey(info string, dk *mlkem.DecapsulationKey1024, slot ecdh.KeyExchanger, blob, sealed []byte) ([]byte, error) {
 	k, err := hpke.NewHybridPrivateKey(dk, slot)
 	if err != nil {
 		return nil, err
 	}
-	seed, err := hpke.Open(k, yubikeyKDF, yubikeyAEAD, yubikeyInfo(blob), sealed)
+	secret, err := hpke.Open(k, yubikeyKDF, yubikeyAEAD, yubikeyInfo(info, blob), sealed)
 	if err != nil {
 		return nil, errors.New("the YubiKey does not open this key: another YubiKey, another FIDO2 credential, or a damaged key file")
 	}
-	return seed, nil
+	return secret, nil
 }
 
 // slotExchanger is the P-384 key of PIV slot 9d as an ecdh.KeyExchanger: the YubiKey runs

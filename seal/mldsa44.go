@@ -175,3 +175,15 @@ func SignMLDSA44Ed25519(key []byte, want MLDSA44Ed25519Key, data []byte) ([]byte
 	}
 	return sig, nil
 }
+
+// splitMLDSA44Ed25519 reads a public key as the key records keep it: the ML-DSA-44 public
+// key, then the Ed25519 public key. ParseMLDSA44Ed25519Key of its Blob checks it.
+func splitMLDSA44Ed25519(public []byte) MLDSA44Ed25519Key {
+	n := min(mldsa.MLDSA44().PublicKeySize(), len(public))
+	return MLDSA44Ed25519Key{MLDSA: public[:n], Ed25519: public[n:]}
+}
+
+// joinMLDSA44Ed25519 is the public key as the key records keep it (splitMLDSA44Ed25519).
+func joinMLDSA44Ed25519(k MLDSA44Ed25519Key) []byte {
+	return append(bytes.Clone(k.MLDSA), k.Ed25519...)
+}

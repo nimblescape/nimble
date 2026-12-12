@@ -44,6 +44,9 @@ func fakeHelper(mode string) {
 		Message, Context        *[]byte // nil when missing or null, as the helper reads them
 		SealedEd25519           []byte
 		Ed25519Public           []byte
+		MLDSA44Ed25519Key       []byte
+		MLDSA44Ed25519Public    []byte
+		SealedMLDSA44Ed25519    []byte
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		fail("malformed request")
@@ -103,6 +106,21 @@ func fakeHelper(mode string) {
 			seed = other.Seed()
 		}
 		answer(map[string][]byte{"ed25519Key": seed}, 0)
+	case "seal-mldsa44-ed25519":
+		if len(req.MLDSA44Ed25519Key) != MLDSA44Ed25519KeySize || len(req.MLDSA44Ed25519Public) != 1344 {
+			fail("the ssh-mldsa44-ed25519 key has the wrong size")
+		}
+		sealed := append(req.MLDSA44Ed25519Key, make([]byte, SealedMLDSA44Ed25519Size-MLDSA44Ed25519KeySize)...)
+		answer(map[string][]byte{"sealerKey": []byte("fake"), "sealerKemKey": []byte("fake"), "sealedMldsa44Ed25519": sealed}, 0)
+	case "unseal-mldsa44-ed25519":
+		if req.Reason == "" || len(req.SealerKemKey) == 0 || len(req.MLDSA44Ed25519Public) != 1344 {
+			fail("malformed unseal-mldsa44-ed25519 request")
+		}
+		key := req.SealedMLDSA44Ed25519[:MLDSA44Ed25519KeySize]
+		if mode == "wrong-mldsa44" {
+			key, _ = NewMLDSA44Ed25519()
+		}
+		answer(map[string][]byte{"mldsa44Ed25519Key": key}, 0)
 	default:
 		fail("unknown request " + req.Op)
 	}
@@ -264,5 +282,43 @@ func TestHelperDir(t *testing.T) {
 	}
 	if !bytes.Contains(helperSource, []byte("SecureEnclave.MLDSA87.PrivateKey")) {
 		t.Fatal("helper/main.swift is not embedded")
+	}
+}
+
+// The ssh-mldsa44-ed25519 key: Go makes it, the helper seals and opens it, Go signs, and the
+// signature verifies with the public key in the ssh blob.
+func TestHelperMLDSA44Ed25519(t *testing.T) {
+	h := fakeHelperFor(t, "ok")
+	k, err := h.CreateMLDSA44Ed25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ParseMLDSA44Ed25519Key(k.Blob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("userauth request")
+	sig, err := h.SignMLDSA44Ed25519(k, data, "log in to swan as debian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pub.Verify(data, sig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fakeHelperFor(t, "wrong-mldsa44").SignMLDSA44Ed25519(k, data, "reason"); err == nil || !strings.Contains(err.Error(), "not the key's") {
+		t.Errorf("a wrong key: %v", err)
+	}
+	if _, err := h.SignMLDSA44Ed25519(k, data, ""); err == nil || !strings.Contains(err.Error(), "malformed unseal-mldsa44-ed25519 request") {
+		t.Errorf("an empty reason: %v", err)
+	}
+	bad := k
+	bad.Sealed = bad.Sealed[:100]
+	if _, err := h.SignMLDSA44Ed25519(bad, data, "reason"); err == nil {
+		t.Error("a key of the wrong form went to the helper")
+	}
+	bad = k
+	bad.PublicKey = bad.PublicKey[:1343]
+	if err := bad.Check(); err == nil {
+		t.Error("a short public key passed the check")
 	}
 }

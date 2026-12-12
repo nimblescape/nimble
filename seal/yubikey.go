@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
@@ -126,8 +127,11 @@ func createYubiKeyPQ(c *piv.Card, serial uint32, mgmt, pin, cred, hmac []byte) (
 	return k, k.Check()
 }
 
-func (k YubiKeyPQ) slot9d(c *piv.Card) slotExchanger {
-	pub, _ := ecdh.P384().NewPublicKey(k.SealerPublic) // Check tested it
+func (k YubiKeyPQ) slot9d(c *piv.Card) slotExchanger { return slot9d(c, k.SealerPublic) }
+
+// slot9d is the key of PIV slot 9d of the YubiKey c, whose public point the caller checked.
+func slot9d(c *piv.Card, public []byte) slotExchanger {
+	pub, _ := ecdh.P384().NewPublicKey(public)
 	return slotExchanger{public: pub, agree: func(peer *ecdh.PublicKey) ([]byte, error) {
 		return c.ECDHP384(piv.KeyManagement, peer)
 	}}
@@ -140,31 +144,12 @@ func signYubiKeyPQ(c *piv.Card, k YubiKeyPQ, pin, hmac, data []byte) ([]byte, er
 	if err := k.Check(); err != nil {
 		return nil, err
 	}
-	for _, s := range []struct {
-		slot piv.Slot
-		want []byte
-	}{{piv.Authentication, k.P384Public}, {piv.KeyManagement, k.SealerPublic}} {
-		m, err := c.Metadata(s.slot)
-		if err != nil {
-			return nil, fmt.Errorf("PIV slot %02x: %w", byte(s.slot), err)
-		}
-		if !bytes.Equal(m.Public, s.want) {
-			return nil, fmt.Errorf("PIV slot %02x of this YubiKey holds another key than the post-quantum key's", byte(s.slot))
-		}
-	}
-	if ok, _, err := c.PINVerified(); err != nil {
+	if err := checkSlot(c, piv.Authentication, k.P384Public); err != nil {
 		return nil, err
-	} else if !ok {
-		if err := c.VerifyPIN(pin); err != nil {
-			return nil, err
-		}
 	}
-	dk, err := yubikeyKEM(hmac)
+	dk, err := openSealingKey(c, k.SealerPublic, k.KEMPublic, pin, hmac)
 	if err != nil {
 		return nil, err
-	}
-	if !bytes.Equal(dk.EncapsulationKey().Bytes(), k.KEMPublic) {
-		return nil, errors.New("the FIDO2 credential gave another hmac-secret: another YubiKey, or another credential")
 	}
 	blob := k.Public().Blob()
 	seed, err := openMLDSASeed(dk, k.slot9d(c), blob, k.SealedMLDSA)
@@ -400,4 +385,42 @@ func SSHHMACSecret(cred []byte) ([]byte, error) {
 		return nil, errors.New("no FIDO2 device is plugged in")
 	}
 	return nil, errors.Join(errs...)
+}
+
+// checkSlot reports an error when PIV slot s of the YubiKey c doesn't hold the key with the
+// public point want.
+func checkSlot(c *piv.Card, s piv.Slot, want []byte) error {
+	m, err := c.Metadata(s)
+	if err != nil {
+		return fmt.Errorf("PIV slot %02x: %w", byte(s), err)
+	}
+	if !bytes.Equal(m.Public, want) {
+		return fmt.Errorf("PIV slot %02x of this YubiKey holds another key than the key's record names", byte(s))
+	}
+	return nil
+}
+
+// openSealingKey readies the sealing key of the YubiKey c for one open: it checks slot 9d
+// against sealerPublic, verifies the PIV PIN pin (once per session), and derives the
+// ML-KEM-1024 key from hmac, the hmac-secret of the FIDO2 credential, which must be
+// kemPublic's.
+func openSealingKey(c *piv.Card, sealerPublic, kemPublic, pin, hmac []byte) (*mlkem.DecapsulationKey1024, error) {
+	if err := checkSlot(c, piv.KeyManagement, sealerPublic); err != nil {
+		return nil, err
+	}
+	if ok, _, err := c.PINVerified(); err != nil {
+		return nil, err
+	} else if !ok {
+		if err := c.VerifyPIN(pin); err != nil {
+			return nil, err
+		}
+	}
+	dk, err := yubikeyKEM(hmac)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(dk.EncapsulationKey().Bytes(), kemPublic) {
+		return nil, errors.New("the FIDO2 credential gave another hmac-secret: another YubiKey, or another credential")
+	}
+	return dk, nil
 }

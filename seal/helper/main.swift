@@ -1,11 +1,13 @@
 // nimble-enclave is the Secure Enclave helper of nimble (Go package seal, enclavehelper.go).
-// It makes and uses three kinds of keys:
+// It makes and uses four kinds of keys:
 //
 //   - the ssh keys of type ssh-mldsa87-p384: the ML-DSA-87 key is in the Secure Enclave;
 //   - the sealing keys of nimble token (ML-KEM-1024 + P-384): the ML-KEM-1024 key is in the
 //     Secure Enclave;
 //   - the daily ssh keys of type ssh-ed25519: the Ed25519 key is sealed in the Secure Enclave
-//     in the same way as the P-384 keys.
+//     in the same way as the P-384 keys;
+//   - the ssh keys of type ssh-mldsa44-ed25519: nimble makes the key (the Secure Enclave has
+//     neither ML-DSA-44 nor Ed25519), and the helper seals it in the same way as the P-384 keys.
 //
 // The P-384 key of both is sealed in the Secure Enclave with ML-KEM-1024 + ECC: it opens only
 // with two sealer keys of the Secure Enclave, an ML-KEM-1024 key and a P-256 key (the only
@@ -51,6 +53,20 @@
 //     -> {"ed25519Key"}
 //        Touch ID asks once, with reason as its text. ed25519Key is the opened 32-byte seed,
 //        checked against ed25519Public: the caller signs with it and clears it.
+//   {"op":"seal-mldsa44-ed25519", "mldsa44Ed25519Key", "mldsa44Ed25519Public"}
+//     -> {"sealerKey", "sealerKemKey", "sealedMldsa44Ed25519"}
+//        No Touch ID. The sealer keys are new. mldsa44Ed25519Key is the 64-byte private key of
+//        an ssh-mldsa44-ed25519 key that nimble made: the ML-DSA-44 seed, then the Ed25519
+//        seed. mldsa44Ed25519Public is its 1344-byte public key: the ML-DSA-44 public key,
+//        then the Ed25519 public key. The helper checks the Ed25519 half (CryptoKit has no
+//        ML-DSA-44: nimble checks that half) and seals the key as a P-384 key is, with the
+//        kind "nimble-enclave ssh-mldsa44-ed25519 v1".
+//   {"op":"unseal-mldsa44-ed25519", "reason", "sealerKey", "sealerKemKey", "sealedMldsa44Ed25519",
+//    "mldsa44Ed25519Public"}
+//     -> {"mldsa44Ed25519Key"}
+//        Touch ID asks once, with reason as its text. mldsa44Ed25519Key is the opened 64-byte
+//        key, its Ed25519 half checked against mldsa44Ed25519Public: the caller checks the
+//        ML-DSA-44 half, signs with the key and clears it.
 //
 // The seal of the P-384 key is hybrid, ML-KEM-1024 + ECC. An encapsulation to the ML-KEM-1024
 // sealer key gives one shared secret. An ephemeral P-256 key agrees a second one with the
@@ -88,14 +104,20 @@ struct Request: Decodable {
     var peer: Data?
     var sealedEd25519: Data?
     var ed25519Public: Data?
+    var mldsa44Ed25519Key: Data?
+    var mldsa44Ed25519Public: Data?
+    var sealedMldsa44Ed25519: Data?
 }
 
 let sshKind = "nimble-enclave ssh-mldsa87-p384 v1"
 let sealKind = "nimble-enclave seal mlkem1024-p384 v1"
 let ed25519Kind = "nimble-enclave ssh-ed25519 v1"
+let mldsa44Ed25519Kind = "nimble-enclave ssh-mldsa44-ed25519 v1"
 
 let kemCiphertextSize = 1568 // an ML-KEM-1024 ciphertext
 let pointSize = 65 // an uncompressed P-256 point
+let mldsa44Ed25519KeySize = 64 // the ML-DSA-44 seed and the Ed25519 seed
+let mldsa44Ed25519PublicSize = 1344 // the ML-DSA-44 public key and the Ed25519 public key
 
 // Sealer is the pair of Secure Enclave keys that seals a P-384 key: both open it together.
 struct Sealer {
@@ -340,6 +362,47 @@ func unsealEd25519(_ request: Request) async throws -> [String: Data] {
     return ["ed25519Key": Data(seed)]
 }
 
+// checkMLDSA44Ed25519 checks the sizes of an ssh-mldsa44-ed25519 key and its public key, and
+// its Ed25519 half against the public key. CryptoKit has no ML-DSA-44: nimble checks that half.
+func checkMLDSA44Ed25519(_ key: Data, _ publicKey: Data) throws {
+    guard key.count == mldsa44Ed25519KeySize, publicKey.count == mldsa44Ed25519PublicSize else {
+        throw Failure(message: "the ssh-mldsa44-ed25519 key has the wrong size")
+    }
+    let ed25519 = try Curve25519.Signing.PrivateKey(rawRepresentation: key.suffix(32))
+    guard ed25519.publicKey.rawRepresentation == publicKey.suffix(32) else {
+        throw Failure(message: "the Ed25519 half of the key does not match the public key")
+    }
+}
+
+func sealMLDSA44Ed25519(_ request: Request) throws -> [String: Data] {
+    guard var key = request.mldsa44Ed25519Key, let publicKey = request.mldsa44Ed25519Public else {
+        throw Failure(message: "malformed seal-mldsa44-ed25519 request")
+    }
+    defer { key.resetBytes(in: 0..<key.count) }
+    try checkMLDSA44Ed25519(key, publicKey)
+    let sealer = try newSealer(try accessControl())
+    return [
+        "sealerKey": sealer.ec.dataRepresentation,
+        "sealerKemKey": sealer.kem.dataRepresentation,
+        "sealedMldsa44Ed25519": try seal(key, for: sealer, sealData(mldsa44Ed25519Kind, publicKey, Data())),
+    ]
+}
+
+func unsealMLDSA44Ed25519(_ request: Request) async throws -> [String: Data] {
+    guard let reason = request.reason, !reason.isEmpty,
+        let sealerKey = request.sealerKey, let sealerKemKey = request.sealerKemKey,
+        let sealed = request.sealedMldsa44Ed25519, let publicKey = request.mldsa44Ed25519Public
+    else {
+        throw Failure(message: "malformed unseal-mldsa44-ed25519 request")
+    }
+    let auth = try await authenticate(reason)
+    let sealer = try openSealer(kem: sealerKemKey, ec: sealerKey, auth)
+    var key = try unseal(sealed, with: sealer, sealData(mldsa44Ed25519Kind, publicKey, Data()))
+    defer { key.resetBytes(in: 0..<key.count) }
+    try checkMLDSA44Ed25519(key, publicKey)
+    return ["mldsa44Ed25519Key": Data(key)]
+}
+
 let input = FileHandle.standardInput.readDataToEndOfFile()
 do {
     let request = try JSONDecoder().decode(Request.self, from: input)
@@ -359,6 +422,10 @@ do {
         answer = try createEd25519()
     case "unseal-ed25519":
         answer = try await unsealEd25519(request)
+    case "seal-mldsa44-ed25519":
+        answer = try sealMLDSA44Ed25519(request)
+    case "unseal-mldsa44-ed25519":
+        answer = try await unsealMLDSA44Ed25519(request)
     default:
         throw Failure(message: "unknown request \(request.op)")
     }
