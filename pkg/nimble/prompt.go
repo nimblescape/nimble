@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/AlecAivazis/survey/v2/terminal"
@@ -20,11 +22,13 @@ var stdin = bufio.NewReader(os.Stdin)
 // escReader is the terminal for prompts. survey's lists take Esc as a switch to vim keys,
 // not as cancel; a lone Esc (a read of that one byte — an arrow key's sequence arrives in
 // one read, which survey relies on too) becomes Ctrl+C, so Esc cancels every prompt.
+// survey also takes Ctrl+D as Enter, which gives the default answer: a lone Ctrl+D becomes
+// Ctrl+C too, so the end of the input never answers a question.
 type escReader struct{ *os.File }
 
 func (r escReader) Read(p []byte) (int, error) {
 	n, err := r.File.Read(p)
-	if n == 1 && p[0] == 0x1b {
+	if n == 1 && (p[0] == 0x1b || p[0] == 0x04) {
 		p[0] = 0x03
 	}
 	return n, err
@@ -35,22 +39,32 @@ var promptIO = survey.WithStdio(escReader{os.Stdin}, os.Stdout, os.Stderr)
 // ErrCancelled is returned when the user leaves a prompt with Ctrl+C or ESC.
 var ErrCancelled = errors.New("cancelled")
 
+// cancelled maps how a prompt ended without an answer to ErrCancelled: Ctrl+C, Esc, and the
+// end of the input (the terminal closed, or read fails with EIO after a hangup).
 func cancelled(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, terminal.InterruptErr) || err.Error() == "interrupt" || strings.Contains(err.Error(), "escape sequence") {
+	if errors.Is(err, terminal.InterruptErr) || err.Error() == "interrupt" || strings.Contains(err.Error(), "escape sequence") ||
+		errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) {
 		return ErrCancelled
 	}
 	return err
 }
 
-// exitOnCancel ends nimble when a prompt without an error return is cancelled: Esc (or
-// Ctrl+C) is a graceful exit, status 0.
-func exitOnCancel(err error) {
-	if errors.Is(cancelled(err), ErrCancelled) {
+// exitOnCancel ends nimble when a prompt without an error return is cancelled: Esc, Ctrl+C
+// or Ctrl+D is a graceful exit, status 0. Any other error of the prompt ends nimble with
+// status 1: a question without an answer never takes its default.
+func exitOnCancel(question string, err error) {
+	switch {
+	case err == nil:
+		return
+	case errors.Is(cancelled(err), ErrCancelled):
 		fmt.Println()
 		os.Exit(0)
+	default:
+		fmt.Fprintln(os.Stderr, Red("no answer to "+question+": "+err.Error()))
+		os.Exit(1)
 	}
 }
 
@@ -128,7 +142,7 @@ func Ask(question, def string) string {
 	stopSpinner()
 	if Interactive() {
 		v, err := Input(question, def, nil)
-		exitOnCancel(err)
+		exitOnCancel(question, err)
 		if v == "" {
 			return def
 		}
@@ -145,12 +159,13 @@ func Ask(question, def string) string {
 	return line
 }
 
-// Confirm asks a yes/no question; Esc or Ctrl+C ends nimble gracefully.
+// Confirm asks a yes/no question; Esc, Ctrl+C, Ctrl+D or a closed terminal ends nimble
+// gracefully. Without an answer, it never takes the default.
 func Confirm(question string, def bool) bool {
 	stopSpinner()
 	if Interactive() {
 		v, err := ConfirmOrCancel(question, def)
-		exitOnCancel(err)
+		exitOnCancel(question, err)
 		return v
 	}
 	hint := "y/N"
@@ -166,13 +181,16 @@ func Confirm(question string, def bool) bool {
 	return def
 }
 
-// ConfirmOrCancel asks a yes/no question on the terminal and returns ErrCancelled on Esc or
-// Ctrl+C, for a caller that has something to undo first.
+// ConfirmOrCancel asks a yes/no question on the terminal and returns ErrCancelled on Esc,
+// Ctrl+C, Ctrl+D or a closed terminal, for a caller that has something to undo first. With
+// an error, the answer is always false.
 func ConfirmOrCancel(question string, def bool) (bool, error) {
 	stopSpinner()
 	v := def
-	err := survey.AskOne(&survey.Confirm{Message: question, Default: def}, &v, promptIO)
-	return v, cancelled(err)
+	if err := survey.AskOne(&survey.Confirm{Message: question, Default: def}, &v, promptIO); err != nil {
+		return false, cancelled(err)
+	}
+	return v, nil
 }
 
 // Pause shows an instruction and waits for Enter.

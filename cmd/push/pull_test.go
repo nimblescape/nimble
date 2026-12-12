@@ -52,6 +52,32 @@ func publishFrom(t *testing.T, dir, body string) {
 	git(t, dir, "push", "-q")
 }
 
+// a second nimble push on the same repo while the first one still runs (here: holds the lock,
+// as it does while it waits for an answer) publishes nothing and leaves the edits as they are
+func TestPublishLocked(t *testing.T) {
+	here, _ := twoMachines(t)
+	write(t, here, "notes.txt", "my hand edit\n")
+	before := git(t, here, "rev-parse", "HEAD")
+
+	unlock, err := lock(here)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(here, "", false); err == nil || !strings.Contains(err.Error(), "another nimble push runs") {
+		t.Fatalf("err %v", err)
+	}
+	if git(t, here, "rev-parse", "HEAD") != before || git(t, here, "status", "--porcelain") != "M notes.txt" {
+		t.Error("the second run changed the repo")
+	}
+	unlock()
+	if err := publish(here, "", false); err != nil { // the first run has ended: the lock is free
+		t.Fatal(err)
+	}
+	if git(t, here, "rev-parse", "HEAD") != git(t, here, "rev-parse", "@{u}") {
+		t.Error("not published after the lock was freed")
+	}
+}
+
 func TestPullMergesDifferentFiles(t *testing.T) {
 	here, there := twoMachines(t)
 	write(t, there, "other.txt", "x\n")

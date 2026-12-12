@@ -2,6 +2,8 @@ package token
 
 import (
 	"crypto/hpke"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,5 +76,57 @@ func TestRemoveCleansUp(t *testing.T) {
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "no token gh") {
 		t.Errorf("removing it again: %v", err)
+	}
+}
+
+// A registered sealing key whose file on this Mac an older nimble made: nimble names it and
+// the steps that make it again (not "another Mac's key"), and removing it takes the file too.
+func TestOldSealingKey(t *testing.T) {
+	scratchHome(t)
+	k, err := hpke.MLKEM1024P384().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := k.PublicKey().Bytes()
+	old := seal.EnclaveSealKey{ // the P-384 key sealed for P-256 alone, as before v0.4.0
+		ID: []byte("0123456789abcdef"), KEMKey: []byte("h"), KEMPublic: public[:len(public)-97],
+		SealerKey: []byte("h"), SealedP384: make([]byte, 65+12+48+16), P384Public: public[len(public)-97:],
+	}
+	data, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(seal.LocalKeysDir(), hex.EncodeToString(old.ID)+".enclave")
+	os.MkdirAll(filepath.Dir(file), 0o700)
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := filepath.Join(seal.KeysDir(), "enclave", "mac.yaml")
+	os.MkdirAll(filepath.Dir(reg), 0o755)
+	if err := os.WriteFile(reg, old.Recipient("enclave/mac").Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "made by an older nimble that the enclave helper can't use any more — nimble token key remove enclave/mac, then nimble token key enclave"
+	rs, err := seal.Recipients()
+	if err != nil || len(rs) != 1 {
+		t.Fatalf("%v %v", rs, err)
+	}
+	if msg, found := oldKeyHere(rs); !found || !strings.Contains(msg, want) {
+		t.Errorf("oldKeyHere: %q %v", msg, found)
+	}
+	if err := enclaveKey(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("nimble token key enclave: %v", err)
+	}
+
+	cmd := newKeyRemove()
+	cmd.SetArgs([]string{"enclave/mac"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{reg, file} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", f)
+		}
 	}
 }

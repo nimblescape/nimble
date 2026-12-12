@@ -156,6 +156,27 @@ func HasEnclaveKey(r Recipient) bool {
 	return ok
 }
 
+// OldEnclaveKey reports whether this machine has the file of r's sealing key, made by an
+// older nimble (ErrOldHelperKey). The helper can't use such a key: it has to be made again.
+func OldEnclaveKey(r Recipient) bool {
+	if r.Kind != KindEnclave || len(r.Handle) != 16 {
+		return false
+	}
+	_, err := loadEnclaveKey(enclaveKeyPath(r.Handle))
+	return errors.Is(err, ErrOldHelperKey)
+}
+
+// RemoveOldEnclaveKey deletes the file of r's sealing key on this machine when an older
+// nimble made it: the helper can't open anything with it. A key file that works stays, since
+// tokens sealed for it open with it until nimble token reseal. It returns the deleted path.
+func RemoveOldEnclaveKey(r Recipient) (string, error) {
+	if !OldEnclaveKey(r) {
+		return "", nil
+	}
+	path := enclaveKeyPath(r.Handle)
+	return path, os.Remove(path)
+}
+
 // enclaveKeyOf finds the key file of recipient r on this Mac.
 func enclaveKeyOf(r Recipient) (EnclaveSealKey, bool) {
 	if r.Kind != KindEnclave || runtime.GOOS != "darwin" || len(r.Handle) != 16 {

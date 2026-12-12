@@ -3,8 +3,11 @@ package push
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/nimblescape/nimble/pkg/config"
@@ -29,6 +32,8 @@ func NewCmdPush() *cobra.Command {
 			git's pager) and on a terminal asks — declined, the hand edits are uncommitted
 			again — then asks for their commit message (or -m) and pushes; the personal layer
 			too when it is a repo of its own. Machines pick the changes up with nimble update.
+			Esc, Ctrl+C, Ctrl+D or a closed terminal at a question publishes nothing. While one
+			nimble push runs on a repo, another one there stops at once and publishes nothing.
 		`),
 		Example: heredoc.Doc(`
 			nimble host set devbox tools=docker   # commits
@@ -145,6 +150,11 @@ func gitLines(dir string, args ...string) []string {
 // rejected because another machine pushed in the meantime pulls and pushes again. diff adds
 // the full diff of what goes out, before the question.
 func publish(dir, message string, diff bool) error {
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p := look(dir)
 	def := defaultMessage(p.changed)
 	if message == "" {
@@ -222,6 +232,10 @@ func publish(dir, message string, diff bool) error {
 	}
 	for try := 1; ; try++ {
 		ahead := gitLines(dir, "log", "--oneline", "@{u}..HEAD")
+		if len(ahead) == 0 { // a git push from elsewhere published them while you were asked
+			nimble.Say(p.up + " has these commits already — nothing left to publish")
+			return nil
+		}
 		if err := (nimble.Cmd{Name: "git", Args: []string{"-C", dir, "push", "--quiet"}}).Do(); err == nil {
 			nimble.Say(fmt.Sprintf("published %d commit(s) to %s", len(ahead), p.up))
 			return nil
@@ -233,6 +247,28 @@ func publish(dir, message string, diff bool) error {
 			return err
 		}
 	}
+}
+
+// lock keeps two nimble push runs on one repo apart: a second run while the first still waits
+// for an answer would push the first one's commits behind its back. The lock is a file in the
+// repo's git directory; the system frees it when nimble ends, however it ends.
+func lock(dir string) (unlock func(), err error) {
+	gitDir := strings.TrimSpace(gitOut(dir, "rev-parse", "--absolute-git-dir"))
+	if gitDir == "" {
+		return nil, errors.New(nimble.Tilde(dir) + " is no git repo")
+	}
+	f, err := os.OpenFile(filepath.Join(gitDir, "nimble-push.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another nimble push runs in " + nimble.Tilde(dir) + " — answer it or end it first; nothing was published here")
+		}
+		return nil, err
+	}
+	return func() { f.Close() }, nil // closing the file frees the lock
 }
 
 // defaultMessage names the hand edits (changed: git status lines): "edit hosts/swan.yaml".
