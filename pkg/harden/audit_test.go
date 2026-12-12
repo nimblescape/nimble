@@ -80,6 +80,51 @@ func TestSSHDConf(t *testing.T) {
 	}
 }
 
+func TestSSHDKeys(t *testing.T) {
+	// both key lines remove every classical type, by wildcard, and keep Ed25519 and the
+	// post-quantum types
+	want := "-" + strings.Join(ClassicalKeys, ",")
+	for _, key := range []string{"HostKeyAlgorithms ", "PubkeyAcceptedAlgorithms "} {
+		if !strings.Contains(SSHDConf, "\n"+key+want+"\n") {
+			t.Errorf("SSHDConf has no line %q", key+want)
+		}
+	}
+	// the defaults of OpenSSH 9.2 to 10.2
+	for _, a := range []string{"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+		"sk-ecdsa-sha2-nistp256@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com", "rsa-sha2-512", "rsa-sha2-256",
+		"rsa-sha2-512-cert-v01@openssh.com", "ssh-rsa", "ssh-rsa-cert-v01@openssh.com", "ssh-dss"} {
+		if !ClassicalKey(a) {
+			t.Error("not removed:", a)
+		}
+	}
+	for _, a := range []string{"ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com", "sk-ssh-ed25519@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com", "ssh-mldsa87-p384"} {
+		if ClassicalKey(a) {
+			t.Error("removed:", a)
+		}
+	}
+
+	// sshd -T of Debian 12 without nimble's lines, and with them
+	debian12 := "port 22\nhostkeyalgorithms ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512\npubkeyacceptedalgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-256\n"
+	got := KeyViolations(debian12)
+	if len(got) != 2 || got[0] != "hostkeyalgorithms ecdsa-sha2-nistp256-cert-v01@openssh.com,ecdsa-sha2-nistp256,rsa-sha2-512, want Ed25519 and post-quantum key types only" ||
+		got[1] != "pubkeyacceptedalgorithms sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-256, want Ed25519 and post-quantum key types only" {
+		t.Errorf("Debian 12: %q", got)
+	}
+	if got := KeyViolations("hostkeyalgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com\npubkeyacceptedalgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,ssh-mldsa87-p384\n"); got != nil {
+		t.Errorf("hardened: %q", got)
+	}
+
+	// an Ed25519 host key must be there before nimble limits the host keys to it
+	files := map[string]string{"/etc/ssh/ssh_host_ecdsa_key.pub": "ecdsa-sha2-nistp256 AAAA root@h", "/etc/ssh/ssh_host_ed25519_key.pub": "ssh-ed25519 AAAA root@h"}
+	read := func(f string) string { return files[f] }
+	if !HasEd25519HostKey("hostkey /etc/ssh/ssh_host_ecdsa_key\nhostkey /etc/ssh/ssh_host_ed25519_key\n", read) {
+		t.Error("the Ed25519 host key not found")
+	}
+	if HasEd25519HostKey("hostkey /etc/ssh/ssh_host_ecdsa_key\n", read) || HasEd25519HostKey("port 22\n", read) {
+		t.Error("an Ed25519 host key found where there is none")
+	}
+}
+
 func TestAccounts(t *testing.T) {
 	if got := UIDZero("root:x:0:0::/root:/bin/bash\ntoor:x:0:0::/root:/bin/sh\ndebian:x:1000:1000::/home/debian:/bin/bash\n"); strings.Join(got, ",") != "toor" {
 		t.Fatal(got)

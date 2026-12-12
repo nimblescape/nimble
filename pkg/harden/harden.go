@@ -591,17 +591,31 @@ func NopasswdRule(line string) bool {
 	return t != "" && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "Defaults") && strings.Contains(t, "NOPASSWD")
 }
 
-// SSHDConf is nimble's sshd settings file: no root login, keys only, and only a post-quantum
-// hybrid key exchange. KexAlgorithms takes the classical key exchanges out of sshd's own
-// default list, by wildcard, so it holds on every OpenSSH nimble supports: what is left is
-// mlkem768x25519-sha256 and sntrup761x25519-sha512 from OpenSSH 10.0, and
-// sntrup761x25519-sha512@openssh.com from 9.x. A client without one of those can't connect.
-const SSHDConf = "# managed by nimble harden\n" +
+// SSHDConf is nimble's sshd settings file: no root login, keys only, only a post-quantum
+// hybrid key exchange, and only Ed25519 and post-quantum keys. Each list takes the classical
+// entries out of sshd's own default list, by wildcard, so it holds on every OpenSSH nimble
+// supports, and a post-quantum type that a new OpenSSH adds stays in.
+//
+// KexAlgorithms leaves mlkem768x25519-sha256 and sntrup761x25519-sha512 from OpenSSH 10.0,
+// and sntrup761x25519-sha512@openssh.com from 9.x. A client without one of those can't
+// connect. HostKeyAlgorithms and PubkeyAcceptedAlgorithms leave Ed25519 (ssh-ed25519, the
+// security key type sk-ssh-ed25519@openssh.com and their certificates) and the post-quantum
+// types sshd knows (ssh-mldsa87-p384 once a release takes it): no host key and no user key of
+// ECDSA (P-256 and the other NIST curves) or RSA. Ed25519 is the fallback where no
+// post-quantum type is there yet.
+var SSHDConf = "# managed by nimble harden\n" +
 	"PermitRootLogin no\n" +
 	"PasswordAuthentication no\n" +
 	"KbdInteractiveAuthentication no\n" +
 	"# only post-quantum hybrid key exchange (mlkem768x25519, sntrup761x25519)\n" +
-	"KexAlgorithms -curve25519-*,ecdh-*,diffie-hellman-*\n"
+	"KexAlgorithms -curve25519-*,ecdh-*,diffie-hellman-*\n" +
+	"# only Ed25519 and post-quantum keys: no ECDSA (P-256 and the other NIST curves), no RSA\n" +
+	"HostKeyAlgorithms -" + strings.Join(ClassicalKeys, ",") + "\n" +
+	"PubkeyAcceptedAlgorithms -" + strings.Join(ClassicalKeys, ",") + "\n"
+
+// ClassicalKeys are the patterns of the ssh key types that sshd doesn't take after nimble
+// harden: ECDSA, also of security keys, and RSA (DSA is gone from OpenSSH).
+var ClassicalKeys = []string{"ecdsa-sha2-*", "sk-ecdsa-sha2-*", "rsa-sha2-*", "ssh-rsa*", "ssh-dss*"}
 
 func sshd() error {
 	if !regexp.MustCompile(`(?m)^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf`).MatchString(nimble.ReadTrim("/etc/ssh/sshd_config")) {
@@ -611,7 +625,10 @@ func sshd() error {
 	if nimble.ReadTrim(sshdConf)+"\n" == want {
 		return nil
 	}
-	nimble.Say("sshd: no root login, keys only, post-quantum key exchange")
+	if !ed25519HostKey() {
+		return errors.New("sshd has no Ed25519 host key, and nimble's settings offer no other: make it with ssh-keygen -A, then run nimble harden again")
+	}
+	nimble.Say("sshd: no root login, keys only, post-quantum key exchange, Ed25519 and post-quantum keys only")
 	if err := os.WriteFile(sshdConf, []byte(want), 0o644); err != nil {
 		return err
 	}
@@ -623,4 +640,25 @@ func sshd() error {
 		return nimble.Cmd{Name: "systemctl", Args: []string{"reload", "ssh"}}.Do()
 	}
 	return nil
+}
+
+// ed25519HostKey reports whether one of sshd's host keys (sshd -T: hostkey) is an Ed25519 key.
+func ed25519HostKey() bool {
+	out, err := exec.Command("/usr/sbin/sshd", "-T").Output()
+	if err != nil {
+		return nimble.Exists("/etc/ssh/ssh_host_ed25519_key.pub")
+	}
+	return HasEd25519HostKey(string(out), func(file string) string { return nimble.ReadTrim(file) })
+}
+
+// HasEd25519HostKey reads the host keys of sshd -T output and reports whether the public key
+// of one of them (read) is an Ed25519 key.
+func HasEd25519HostKey(out string, read func(file string) string) bool {
+	for _, l := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if ok && strings.EqualFold(k, "hostkey") && strings.HasPrefix(read(strings.TrimSpace(v)+".pub"), "ssh-ed25519 ") {
+			return true
+		}
+	}
+	return false
 }

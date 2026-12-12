@@ -3,15 +3,14 @@ package token
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
-	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -24,42 +23,35 @@ import (
 	"github.com/nimblescape/nimble/seal"
 )
 
-// softKey stands in for a daily key: an sk-ecdsa key whose private half is in memory.
+// softKey stands in for a daily key: an Ed25519 key in memory, where the enclave helper
+// would open the sealed one.
 type softKey struct {
-	priv *ecdsa.PrivateKey
-	blob []byte // the sk-ecdsa public key blob, application "ssh:"
+	priv ed25519.PrivateKey
+	blob []byte // the ssh-ed25519 public key blob
 }
 
 func newSoftKey(t *testing.T) softKey {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, err := priv.PublicKey.ECDH()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	for _, s := range [][]byte{[]byte(seal.SKType), []byte("nistp256"), pub.Bytes(), []byte("ssh:")} {
-		b.Write(sshString(s))
-	}
-	return softKey{priv: priv, blob: b.Bytes()}
+	return softKey{priv: priv, blob: seal.Ed25519Blob(pub)}
 }
 
-func (k softKey) signer() signer {
-	point, _, _ := seal.ParseSKKey(k.blob)
+// signer signs as helperSign does for a daily key, and records the Touch ID reason.
+func (k softKey) signer(reasons *[]string) signer {
 	return signer{
-		has: func(p []byte) bool { return bytes.Equal(p, point) },
-		sign: func(_, msg []byte, _ string) ([]byte, error) {
-			h := sha256.Sum256(msg)
-			return ecdsa.SignASN1(rand.Reader, k.priv, h[:])
+		has: func(blob []byte) bool { return bytes.Equal(blob, k.blob) },
+		sign: func(_, data []byte, reason string) ([]byte, error) {
+			*reasons = append(*reasons, reason)
+			return seal.Ed25519Signature(ed25519.Sign(k.priv, data)), nil
 		},
 	}
 }
 
-// verifySK checks an sk-ecdsa signature as OpenSSH does (ssh-ecdsa-sk.c).
-func verifySK(t *testing.T, k softKey, sig, data []byte) {
+// verifyEd25519 checks an ssh-ed25519 signature as OpenSSH does (ssh-ed25519.c).
+func verifyEd25519(t *testing.T, k softKey, sig, data []byte) {
 	t.Helper()
 	rd := bytes.NewReader(sig)
 	next := func() []byte {
@@ -73,62 +65,49 @@ func verifySK(t *testing.T, k softKey, sig, data []byte) {
 		}
 		return b
 	}
-	if typ := next(); string(typ) != seal.SKType {
+	if typ := next(); string(typ) != seal.Ed25519Type {
 		t.Fatalf("signature type %q", typ)
 	}
-	inner := bytes.NewReader(next())
-	var rs [2]*big.Int
-	for i := range rs {
-		var n uint32
-		binary.Read(inner, binary.BigEndian, &n)
-		b := make([]byte, n)
-		inner.Read(b)
-		if len(b) > 0 && b[0]&0x80 != 0 {
-			t.Fatal("mpint with the high bit set")
-		}
-		rs[i] = new(big.Int).SetBytes(b)
+	s := next()
+	if rd.Len() != 0 || len(s) != ed25519.SignatureSize {
+		t.Fatalf("signature of %d bytes, %d left over", len(s), rd.Len())
 	}
-	flags, _ := rd.ReadByte()
-	var counter uint32
-	binary.Read(rd, binary.BigEndian, &counter)
-	if flags&0x01 == 0 {
-		t.Error("no user-presence flag: sshd refuses it")
-	}
-	app, msg := sha256.Sum256([]byte("ssh:")), sha256.Sum256(data)
-	var signed bytes.Buffer
-	signed.Write(app[:])
-	signed.WriteByte(flags)
-	binary.Write(&signed, binary.BigEndian, counter)
-	signed.Write(msg[:])
-	h := sha256.Sum256(signed.Bytes())
-	if !ecdsa.Verify(&k.priv.PublicKey, h[:], rs[0], rs[1]) {
+	if !ed25519.Verify(k.priv.Public().(ed25519.PublicKey), data, s) {
 		t.Fatal("the signature doesn't verify")
 	}
 }
 
-// A sign request for a daily key is answered with a signature OpenSSH verifies; one for
-// another key goes on to macOS's agent.
+// A sign request for a daily key is answered with a signature OpenSSH verifies, the Touch
+// ID dialog saying what for; one for another key goes on to macOS's agent.
 func TestSignFor(t *testing.T) {
 	k := newSoftKey(t)
 	data := []byte("data to sign")
 	req := append(append([]byte{agentcSignRequest}, sshString(k.blob)...), append(sshString(data), 0, 0, 0, 0)...)
-	var log []string
-	answer := signFor(req, "ssh to swan in iTerm", func(s string) { log = append(log, s) }, k.signer())
-	if len(answer) < 5 || answer[0] != agentSignResponse {
+	var log, reasons []string
+	answer := signFor(req, "ssh to swan in iTerm", func(s string) { log = append(log, s) }, k.signer(&reasons))
+	if len(answer) < 5 || answer[0] != agentSignResponse || binary.BigEndian.Uint32(answer[1:]) != uint32(len(answer)-5) {
 		t.Fatalf("answer %v, log %v", answer, log)
 	}
-	verifySK(t, k, answer[5:], data)
+	verifyEd25519(t, k, answer[5:], data)
 	if !strings.Contains(strings.Join(log, "\n"), "signed: confirm sudo for ssh to swan in iTerm") {
 		t.Errorf("log: %v", log)
+	}
+	if len(reasons) != 1 || reasons[0] != "confirm sudo\nfor ssh to swan in iTerm" {
+		t.Errorf("reasons %q", reasons)
 	}
 
 	other := newSoftKey(t)
 	req2 := append(append([]byte{agentcSignRequest}, sshString(other.blob)...), append(sshString(data), 0, 0, 0, 0)...)
-	if a := signFor(req2, "ssh to swan", func(string) {}, k.signer()); a != nil {
+	if a := signFor(req2, "ssh to swan", func(string) {}, k.signer(&reasons)); a != nil {
 		t.Error("a key that isn't this Mac's wasn't passed on")
 	}
-	if a := signFor([]byte{11}, "ssh to swan", func(string) {}, k.signer()); a != nil {
+	if a := signFor([]byte{11}, "ssh to swan", func(string) {}, k.signer(&reasons)); a != nil {
 		t.Error("a request that isn't a signature wasn't passed on")
+	}
+	failing := k.signer(&reasons)
+	failing.sign = func([]byte, []byte, string) ([]byte, error) { return nil, fmt.Errorf("Touch ID cancelled") }
+	if a := signFor(req, "ssh to swan", func(string) {}, failing); len(a) != 1 || a[0] != agentFailure {
+		t.Errorf("a cancelled Touch ID answered %x", a)
 	}
 }
 
@@ -148,7 +127,7 @@ func TestSignReason(t *testing.T) {
 	}
 }
 
-// End to end: a real sshd trusts the key as an sk-ecdsa key, and ssh logs in through an agent
+// End to end: a real sshd trusts the daily key, and ssh logs in through an agent
 // whose signatures come from signFor. Needs OpenSSH's sshd: NIMBLE_TEST_SSHD=1.
 func TestSSHDAcceptsSignature(t *testing.T) {
 	if os.Getenv("NIMBLE_TEST_SSHD") == "" {
@@ -160,7 +139,7 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 			t.Skip("no sshd")
 		}
 	}
-	dir, err := os.MkdirTemp("", "nsk") // short: unix socket paths are limited
+	dir, err := os.MkdirTemp("", "nd") // short: unix socket paths are limited
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,13 +147,13 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 	k := newSoftKey(t)
 	me, _ := user.Current()
 
-	// sshd, as this user, trusting only the sk key
+	// sshd, as this user, trusting only the daily key
 	hostKey := filepath.Join(dir, "host")
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen: %s", out)
 	}
 	auth := filepath.Join(dir, "authorized_keys")
-	os.WriteFile(auth, []byte(seal.SKType+" "+base64.StdEncoding.EncodeToString(k.blob)+" nimble-test\n"), 0o600)
+	os.WriteFile(auth, []byte(seal.Ed25519Type+" "+base64.StdEncoding.EncodeToString(k.blob)+" nimble-test\n"), 0o600)
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
@@ -220,7 +199,7 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 					msg := make([]byte, n)
 					c.Read(msg)
 					var answer []byte
-					if msg[0] == 11 { // REQUEST_IDENTITIES: the sk key
+					if msg[0] == 11 { // REQUEST_IDENTITIES: the daily key
 						answer = append([]byte{12, 0, 0, 0, 1}, append(sshString(k.blob), sshString([]byte("nimble-test"))...)...)
 					} else {
 						answer = []byte{agentFailure}
@@ -247,7 +226,7 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 			go seal.ServeAgent(c, seal.AgentOptions{Upstream: up,
 				Peer: func(net.Conn) string { return "ssh to 127.0.0.1" },
 				Answer: func(msg []byte, who string) []byte {
-					return signFor(msg, who, func(s string) { log = append(log, s) }, k.signer())
+					return signFor(msg, who, func(s string) { log = append(log, s) }, k.signer(new([]string)))
 				},
 			})
 		}
@@ -291,9 +270,8 @@ func newSoftPQ(t *testing.T) softPQ {
 // signer signs as the enclave helper does, and records the Touch ID reason.
 func (k softPQ) signer(reasons *[]string) signer {
 	return signer{
-		has:   func([]byte) bool { return false },
-		hasPQ: func(blob []byte) bool { return bytes.Equal(blob, k.key.Blob()) },
-		signPQ: func(_, data []byte, reason string) ([]byte, error) {
+		has: func(blob []byte) bool { return bytes.Equal(blob, k.key.Blob()) },
+		sign: func(_, data []byte, reason string) ([]byte, error) {
 			*reasons = append(*reasons, reason)
 			m := seal.CompositeMessage(data)
 			pqSig, err := k.pq.Sign(nil, m, &mldsa.Options{Context: seal.CompositeLabel})
@@ -341,7 +319,7 @@ func TestSignForPQ(t *testing.T) {
 	}
 
 	failing := k.signer(&reasons)
-	failing.signPQ = func([]byte, []byte, string) ([]byte, error) { return nil, fmt.Errorf("Touch ID cancelled") }
+	failing.sign = func([]byte, []byte, string) ([]byte, error) { return nil, fmt.Errorf("Touch ID cancelled") }
 	if a := signFor(req, "ssh to swan", func(string) {}, failing); len(a) != 1 || a[0] != agentFailure {
 		t.Errorf("a cancelled Touch ID answered %x", a)
 	}

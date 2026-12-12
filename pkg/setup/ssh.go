@@ -13,14 +13,13 @@ import (
 	"github.com/nimblescape/nimble/seal"
 )
 
-// SSHClient gives this workstation the ssh that works with both of nimble's hardware keys,
-// the daily key in the Secure Enclave and the YubiKey backups, ykman (a YubiKey's FIDO
-// PIN, which one is plugged in) and the tools of libfido2 (the sealing key of a YubiKey,
-// nimble token key yubikey). macOS's own OpenSSH has no FIDO support, so a Mac gets
-// Homebrew's, linked: Homebrew's bin comes first in PATH, so it is the ssh of every shell
-// and of nimble. It reaches the Secure Enclave through macOS's provider
-// (/usr/lib/ssh-keychain.dylib) as the system's does. Debian's openssh-client talks to FIDO
-// keys itself. upgrade also brings them up to date (nimble update).
+// SSHClient gives this workstation the ssh that works with nimble's keys and the YubiKey
+// backups, ykman (a YubiKey's FIDO PIN, which one is plugged in) and the tools of libfido2
+// (the sealing key of a YubiKey, nimble token key yubikey). macOS's own OpenSSH has no FIDO
+// support, so a Mac gets Homebrew's, linked: Homebrew's bin comes first in PATH, so it is
+// the ssh of every shell and of nimble. The daily key and the post-quantum key of a Mac are
+// in nimble agent, which every ssh reaches. Debian's openssh-client talks to FIDO keys
+// itself. upgrade also brings them up to date (nimble update).
 func SSHClient(upgrade bool) error {
 	if !Darwin() {
 		if _, err := nimble.AptInstall("openssh-client", "yubikey-manager", "fido2-tools"); err != nil {
@@ -67,22 +66,24 @@ func SSHConfig(c *config.Config) error {
 		"# macOS's own ssh knows UseKeychain, the OpenSSH nimble sets up doesn't: lines with it\n"+
 		"# (in ~/.ssh/config, after the Include) mustn't stop it.\n"+
 		"IgnoreUnknown UseKeychain\n\n"+
-		hosts.SSHConfig(c, keys.HandlePath, pqIdentity())+string(defaults), "ssh config for the hosts")
+		hosts.SSHConfig(c, identities())+string(defaults), "ssh config for the hosts")
 }
 
-// pqIdentity returns the IdentityFile of this Mac's post-quantum key for a label, or "":
-// only when the key exists and the ssh in PATH accepts its type. An older ssh couldn't
-// offer the key anyway, and with the line it would print "no such identity" at every login.
-func pqIdentity() func(label string) string {
+// identities returns the identity files of a label, in the order ssh offers them: this Mac's
+// post-quantum key, the daily key, then the old daily keys of a handover. The post-quantum
+// key is there only when the ssh in PATH accepts its type: an older ssh couldn't offer the
+// key anyway, and with the line it would print "no such identity" at every login.
+func identities() func(label string) []string {
 	accepts := false
 	if len(keys.LocalPQs()) > 0 {
 		accepts = keys.Accepts(nimble.Output("ssh", "-G", "-F", "none", "nimble.invalid"), seal.CompositeType)
 	}
-	return func(label string) string {
-		if !accepts || !nimble.Exists(keys.PQPath(label)+".pub") {
-			return ""
+	return func(label string) []string {
+		var out []string
+		if accepts && nimble.Exists(keys.PQPath(label)+".pub") {
+			out = append(out, keys.PQPath(label))
 		}
-		return keys.PQPath(label)
+		return append(out, keys.DailyIdentities(label)...)
 	}
 }
 

@@ -1,9 +1,7 @@
 package keys
 
 import (
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,26 +115,7 @@ func LocalPQs() []LocalPQ {
 // key line, with comment. An existing key is never replaced: its Secure Enclave key would be
 // lost with its handle.
 func SavePQ(label string, k seal.HelperKey, comment string) error {
-	path := PQPath(label)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(k, "", "  ")
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path+".enclave", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return errors.New(nimble.Tilde(path+".enclave") + " exists already — not replaced")
-		}
-		return err
-	}
-	if _, err := f.Write(append(b, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := writeNew(PQPath(label)+".enclave", k); err != nil {
 		return err
 	}
 	return WritePQPublic(LocalPQ{Label: label, Key: k}, comment)
@@ -145,10 +124,5 @@ func SavePQ(label string, k seal.HelperKey, comment string) error {
 // WritePQPublic (re)writes the public key line of a local post-quantum key, unless the file
 // already holds this key.
 func WritePQPublic(l LocalPQ, comment string) error {
-	line := seal.CompositeType + " " + base64.StdEncoding.EncodeToString(l.Blob())
-	pub := PQPath(l.Label) + ".pub"
-	if cur := Parse(nimble.ReadTrim(pub)); cur.ID() == line {
-		return nil
-	}
-	return os.WriteFile(pub, []byte(line+" "+comment+"\n"), 0o644)
+	return writePublic(PQPath(l.Label)+".pub", seal.CompositeType, l.Blob(), comment)
 }

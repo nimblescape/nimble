@@ -245,7 +245,7 @@ func signRequest(msg []byte, who string) string {
 	return strings.ReplaceAll(signReason(data, who), "\n", " ") + " — " + keyName(blob)
 }
 
-// signReason is the Touch ID dialog's reason for a signature, after macOS's "ctkcardtoken is
+// signReason is the Touch ID dialog's reason for a signature, after macOS's "nimble-enclave is
 // trying to": what (a login names the user; any other signature through an ssh session is
 // pam_rssh's sudo confirmation, or git over ssh), then on a line of its own who asks.
 func signReason(data []byte, who string) string {
@@ -312,14 +312,19 @@ func keyName(blob []byte) string {
 		got := sha256.Sum256(b)
 		return bytes.Equal(got[:], want)
 	}
-	handles, _ := filepath.Glob(filepath.Join(nimble.Home(), ".ssh", "id_ecdsa_sk_rk_*.pub"))
+	for _, l := range keys.LocalDailies() {
+		if bytes.Equal(l.Blob(), blob) {
+			if l.Old {
+				return "the old daily key " + l.Label
+			}
+			return "the daily key " + l.Label
+		}
+	}
+	handles, _ := filepath.Glob(keys.SKHandlePath("*") + ".pub")
 	for _, h := range handles {
 		if same(h) {
-			label := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(h), "id_ecdsa_sk_rk_"), ".pub")
-			if strings.HasSuffix(label, ".old") {
-				return "the old daily key " + strings.TrimSuffix(label, ".old")
-			}
-			return "the daily key " + label
+			label := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(h), filepath.Base(keys.SKHandlePath(""))), ".pub")
+			return "the old P-256 daily key " + strings.TrimSuffix(label, ".old")
 		}
 	}
 	for _, l := range keys.LocalPQs() {

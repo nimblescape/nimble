@@ -12,12 +12,13 @@ import (
 	"strings"
 )
 
-// A FIDO2 recipient is a P-256 key that nimble derives from the hmac-secret of a FIDO2
-// credential: the YubiKey computes an HMAC of a fixed salt with a secret that never leaves
-// it, after its PIN and a touch. The credential is not resident: its ID is the recipient's
-// handle, and the YubiKey can only use it together with that ID. The tools of libfido2
-// (fido2-token, fido2-cred, fido2-assert) talk to the YubiKey; they ask for the PIN on the
-// terminal.
+// A FIDO2 recipient is an ML-KEM-1024 + P-384 key that nimble derives from the hmac-secret of
+// a FIDO2 credential: the YubiKey computes an HMAC of a fixed salt with a secret that never
+// leaves it, after its PIN and a touch. The credential's own key is an Ed25519 key (eddsa,
+// YubiKey firmware 5.2 or later), not P-256; nimble never uses its signatures. The credential
+// is not resident: its ID is the recipient's handle, and the YubiKey can only use it together
+// with that ID. The tools of libfido2 (fido2-token, fido2-cred, fido2-assert) talk to the
+// YubiKey; they ask for the PIN on the terminal.
 
 // FIDO2RelyingParty is the relying party ID of the credentials.
 const FIDO2RelyingParty = "nimble:seal"
@@ -86,7 +87,7 @@ func fido2Run(input string, name string, args ...string) ([]string, error) {
 // it, named name.
 func NewFIDO2(name, device string) (Recipient, error) {
 	input := b64.EncodeToString(random(32)) + "\n" + FIDO2RelyingParty + "\nnimble-seal\n" + b64.EncodeToString(random(32)) + "\n"
-	lines, err := fido2Run(input, "fido2-cred", "-M", "-h", "-v", device, "es256")
+	lines, err := fido2Run(input, "fido2-cred", "-M", "-h", "-v", device, "eddsa")
 	if err != nil {
 		return Recipient{}, err
 	}

@@ -88,18 +88,19 @@ func TestWorkstationSSHConfigJump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	none := func(string) string { return "" }
-	got := SSHConfig(c, func(label string) string { return "/k/id_" + label }, none)
+	got := SSHConfig(c, func(label string) []string { return []string{"/k/id_" + label} })
 	want := "Host grizzly\n  HostName 10.0.20.5\n  User debian\n  ProxyJump swan\n  IdentityFile /k/id_ssh\n  ForwardAgent yes\n  AddKeysToAgent yes\n\n" +
 		"Host swan\n  HostName swan.example.com\n  User debian\n  IdentityFile /k/id_ssh\n  ForwardAgent yes\n  AddKeysToAgent yes\n\n"
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 
-	// with a post-quantum key: offered first, the daily key next
-	got = SSHConfig(c, func(label string) string { return "/k/id_" + label }, func(label string) string { return "/k/pq_" + label })
-	if !strings.Contains(got, "Host swan\n  HostName swan.example.com\n  User debian\n  IdentityFile /k/pq_ssh\n  IdentityFile /k/id_ssh\n") {
-		t.Errorf("post-quantum key:\n%s", got)
+	// several keys: in the order given, the post-quantum key first, the old key of a handover last
+	got = SSHConfig(c, func(label string) []string {
+		return []string{"/k/pq_" + label, "/k/id_" + label, "/k/id_" + label + ".old"}
+	})
+	if !strings.Contains(got, "Host swan\n  HostName swan.example.com\n  User debian\n  IdentityFile /k/pq_ssh\n  IdentityFile /k/id_ssh\n  IdentityFile /k/id_ssh.old\n") {
+		t.Errorf("several keys:\n%s", got)
 	}
 }
 

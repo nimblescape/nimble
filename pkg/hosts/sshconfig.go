@@ -20,28 +20,25 @@ import (
 // SnapshotSSHConfig is where a host's own ssh entries are in its snapshot.
 const SnapshotSSHConfig = "ssh/config"
 
-// SSHConfig renders the workstation's ssh client entries for all hosts: each uses the daily
-// key of its domain; managed hosts forward the agent (sudo there asks for Touch ID). pq is
-// the post-quantum key of a label ("" for none): ssh offers it first, and a host that
-// doesn't take it gets the daily key next.
-func SSHConfig(c *config.Config, handle, pq func(label string) string) string {
+// SSHConfig renders the workstation's ssh client entries for all hosts: each uses the keys
+// of its domain's label; managed hosts forward the agent (sudo there asks for Touch ID).
+// ids gives the identity files of a label in the order ssh offers them: the post-quantum
+// key first where ssh knows its type, then the daily key, then the old keys of a handover,
+// for the hosts that don't have the new key yet.
+func SSHConfig(c *config.Config, ids func(label string) []string) string {
 	hs, _ := config.Hosts()
 	var b strings.Builder
 	for _, h := range hs {
 		if !connectable(h) {
 			continue
 		}
-		var ids []string
+		var files []string
 		if d, err := c.Domain(h.Domain); err == nil {
-			if p := pq(d.Label); p != "" {
-				ids = append(ids, nimble.Tilde(p))
-			}
-			ids = append(ids, nimble.Tilde(handle(d.Label)))
-			if old := handle(d.Label) + ".old"; nimble.Exists(old) { // a renewed daily key: until this host has the new one
-				ids = append(ids, nimble.Tilde(old))
+			for _, f := range ids(d.Label) {
+				files = append(files, nimble.Tilde(f))
 			}
 		}
-		b.WriteString(entry(h, "", ids, h.Managed()))
+		b.WriteString(entry(h, "", files, h.Managed()))
 	}
 	return b.String()
 }

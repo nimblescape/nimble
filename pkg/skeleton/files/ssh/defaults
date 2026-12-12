@@ -7,8 +7,7 @@ Host *
   SetEnv LC_CTYPE=C.UTF-8
   IdentitiesOnly yes
 
-# On a Mac: the daily key in the Secure Enclave (Touch ID) — nimble key enclave. Elsewhere
-# these lines must not apply: the provider is macOS's, and ssh would try it for every key.
+# On a Mac: the daily key, sealed in the Secure Enclave (Touch ID) — nimble key enclave.
+# nimble agent holds it: the file has only the public key. The test finds a Mac.
 Match exec "test -e /usr/lib/ssh-keychain.dylib"
-  IdentityFile ~/.ssh/id_ecdsa_sk_rk_ssh
-  SecurityKeyProvider /usr/lib/ssh-keychain.dylib
+  IdentityFile ~/.ssh/id_ed25519_enclave_ssh

@@ -1,30 +1,22 @@
 package token
 
 import (
-	"bufio"
 	"bytes"
-	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"os"
-	"os/exec"
-	"strings"
-	"time"
 
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
-	"github.com/spf13/cobra"
 )
 
-// nimble agent answers the signature requests for the daily ssh keys in this Mac's Secure
-// Enclave itself, instead of macOS's ssh-agent: the Touch ID dialog then says what for —
-// "log in to swan as debian", "confirm sudo on swan" — and, as for tokens, the signature is
-// made in a process of its own, which asks for Touch ID anew (macOS remembers a Touch ID
-// per process). No grant: every signature asks. Requests for any other key, and every one
-// nimble can't make (no such key here), go to macOS's agent as before.
+// nimble agent holds this Mac's daily keys and post-quantum keys: it lists them and answers
+// their signature requests itself. The enclave helper opens a key, or signs with it, after
+// one Touch ID, and its dialog says what for: "log in to swan as debian", "confirm sudo on
+// swan". The helper is a process of its own, which asks for Touch ID anew (macOS remembers
+// a Touch ID per process). No grant: every signature asks. Requests for any other key go to
+// macOS's agent as before, also for the P-256 key of the Secure Enclave that a handover
+// still keeps (ssh adds it there through macOS's provider).
 
 const (
 	agentcSignRequest = 13 // SSH_AGENTC_SIGN_REQUEST
@@ -32,54 +24,31 @@ const (
 	agentFailure      = 5  // SSH_AGENT_FAILURE
 )
 
-// signer makes the signatures for the daily keys: has tells whether a key is one of this
-// Mac's (no Touch ID), sign signs with it (Touch ID, reason in the dialog). hasPQ and
-// signPQ do the same for the post-quantum keys (seal.CompositeType) by their key blob:
-// signPQ returns the ssh signature.
+// signer makes the signatures for this Mac's keys by their key blob: has tells whether a key
+// is one of this Mac's (no Touch ID), sign returns the ssh signature of data with it (Touch
+// ID, reason in the dialog).
 type signer struct {
-	has    func(point []byte) bool
-	sign   func(point, msg []byte, reason string) ([]byte, error)
-	hasPQ  func(blob []byte) bool
-	signPQ func(blob, data []byte, reason string) ([]byte, error)
+	has  func(blob []byte) bool
+	sign func(blob, data []byte, reason string) ([]byte, error)
 }
 
-// enclaveSigner signs with the Secure Enclave: the daily keys in nimble token sign, the
-// post-quantum keys in the enclave helper. Both are processes of their own.
-var enclaveSigner = signer{has: seal.EnclaveHas, sign: childSign, hasPQ: hasPQ, signPQ: helperSign}
+// enclaveSigner signs with this Mac's keys in the enclave helper.
+var enclaveSigner = signer{has: hasLocal, sign: helperSign}
 
-// signFor answers a sign request for a daily key or a post-quantum key of this Mac: the
-// answer to send, or nil to pass the request on to macOS's agent. log gets a line for
-// every request it sees.
+// signFor answers a sign request for a key of this Mac: the answer to send, or nil to pass
+// the request on to macOS's agent. log gets a line for every request it sees.
 func signFor(msg []byte, who string, log func(string), s signer) []byte {
 	line := signRequest(msg, who)
 	if line == "" {
 		return nil // not a sign request
 	}
 	blob, data, _ := twoStrings(msg[1:])
-	if s.hasPQ != nil && s.hasPQ(blob) {
-		log("request: " + line)
-		sig, err := s.signPQ(blob, data, signReason(data, who))
-		if err != nil {
-			log("refused: " + err.Error())
-			return []byte{agentFailure}
-		}
-		log("signed: " + line)
-		return signResponse(sig)
-	}
-	point, app, ok := seal.ParseSKKey(blob)
-	if !ok || !s.has(point) {
+	if !s.has(blob) {
 		log(line + " (macOS's agent signs)")
 		return nil
 	}
-	reason := signReason(data, who)
 	log("request: " + line)
-	signed := seal.SKSignedData(app, seal.SKFlags, 0, data)
-	der, err := s.sign(point, signed, reason)
-	if err != nil {
-		log("refused: " + err.Error())
-		return []byte{agentFailure}
-	}
-	sig, err := seal.SKSignature(der, seal.SKFlags, 0)
+	sig, err := s.sign(blob, data, signReason(data, who))
 	if err != nil {
 		log("refused: " + err.Error())
 		return []byte{agentFailure}
@@ -109,97 +78,69 @@ func localPQ(blob []byte) (keys.LocalPQ, bool) {
 	return keys.LocalPQ{}, false
 }
 
-func hasPQ(blob []byte) bool {
-	_, ok := localPQ(blob)
+// localDaily is this Mac's daily key with this blob: the one in use, or the old one of a
+// handover.
+func localDaily(blob []byte) (keys.LocalDaily, bool) {
+	for _, l := range keys.LocalDailies() {
+		if bytes.Equal(l.Blob(), blob) {
+			return l, true
+		}
+	}
+	return keys.LocalDaily{}, false
+}
+
+func hasLocal(blob []byte) bool {
+	if _, ok := localPQ(blob); ok {
+		return true
+	}
+	_, ok := localDaily(blob)
 	return ok
 }
 
-// helperSign signs with a post-quantum key of this Mac in the enclave helper (Touch ID).
+// helperSign signs with a key of this Mac in the enclave helper (Touch ID): a post-quantum
+// key signs there, a daily key opens there and Go signs with it.
 func helperSign(blob, data []byte, reason string) ([]byte, error) {
-	l, ok := localPQ(blob)
-	if !ok {
-		return nil, errors.New("no such post-quantum key on this Mac")
+	pq, isPQ := localPQ(blob)
+	daily, isDaily := localDaily(blob)
+	if !isPQ && !isDaily {
+		return nil, errors.New("no such key on this Mac")
 	}
 	h, err := seal.EnclaveHelper()
 	if err != nil {
 		return nil, err
 	}
-	return h.Sign(l.Key, data, reason)
-}
-
-// pqIdentities are this Mac's post-quantum keys, for nimble agent's list of keys: ssh
-// finds them there for the IdentityFile ~/.ssh/id_mldsa87_p384_<label>.
-func pqIdentities() []seal.AgentIdentity {
-	var out []seal.AgentIdentity
-	for _, l := range keys.LocalPQs() {
-		comment := keys.Parse(nimble.ReadTrim(keys.PQPath(l.Label) + ".pub")).Comment
-		if comment == "" {
-			comment = "post-quantum key " + l.Label
-		}
-		out = append(out, seal.AgentIdentity{Blob: l.Blob(), Comment: comment})
+	if isPQ {
+		return h.Sign(pq.Key, data, reason)
 	}
-	return out
-}
-
-// signRequestLines is the child's input: one base64 line each.
-func signRequestLines(point, msg []byte, reason string) string {
-	e := base64.StdEncoding.EncodeToString
-	return e(point) + "\n" + e(msg) + "\n" + e([]byte(reason)) + "\n"
-}
-
-func newSign() *cobra.Command {
-	return &cobra.Command{
-		Use:         "sign",
-		Short:       "Sign one ssh request with a daily key for nimble agent, in a process of its own",
-		Hidden:      true,
-		Annotations: nimble.ForPrograms(),
-		Args:        cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			sc := bufio.NewScanner(os.Stdin)
-			sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-			var f [][]byte
-			for sc.Scan() {
-				b, err := base64.StdEncoding.DecodeString(sc.Text())
-				if err != nil {
-					return errors.New("malformed sign request")
-				}
-				f = append(f, b)
-			}
-			if len(f) != 3 {
-				return errors.New("malformed sign request")
-			}
-			der, err := seal.EnclaveSign(f[0], f[1], string(f[2]))
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(os.Stdout, base64.StdEncoding.EncodeToString(der))
-			return err
-		},
-	}
-}
-
-// childSign signs in nimble token sign (Touch ID there) and returns the DER signature.
-func childSign(point, msg []byte, reason string) ([]byte, error) {
-	exe, err := os.Executable()
+	sig, err := h.SignEd25519(daily.Key, data, reason)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "token", "sign")
-	cmd.Stdin = strings.NewReader(signRequestLines(point, msg, reason))
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if i := strings.LastIndex(msg, "error: "); i >= 0 {
-			msg = msg[i+len("error: "):]
+	return seal.Ed25519Signature(sig), nil
+}
+
+// localIdentities are this Mac's keys for nimble agent's list of keys: the post-quantum keys
+// first, then the daily keys, each one in use before its old one. ssh finds them there for
+// their IdentityFile (~/.ssh/id_mldsa87_p384_<label>, ~/.ssh/id_ed25519_enclave_<label>),
+// and pam_rssh on a host tries them in this order.
+func localIdentities() []seal.AgentIdentity {
+	var out []seal.AgentIdentity
+	add := func(blob []byte, pub, what string) {
+		comment := keys.Parse(nimble.ReadTrim(pub)).Comment
+		if comment == "" {
+			comment = what
 		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, errors.New(msg)
+		out = append(out, seal.AgentIdentity{Blob: blob, Comment: comment})
 	}
-	return base64.StdEncoding.DecodeString(strings.TrimSpace(string(out)))
+	for _, l := range keys.LocalPQs() {
+		add(l.Blob(), keys.PQPath(l.Label)+".pub", "post-quantum key "+l.Label)
+	}
+	for _, l := range keys.LocalDailies() {
+		what := "daily key " + l.Label
+		if l.Old {
+			what = "old daily key " + l.Label
+		}
+		add(l.Blob(), l.Path()+".pub", what)
+	}
+	return out
 }

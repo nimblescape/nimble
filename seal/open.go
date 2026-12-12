@@ -64,7 +64,7 @@ func (t *Token) open(openers []opener) ([]byte, error) {
 		return t.openClear()
 	}
 	var errs []error
-	// the Touch ID dialog's reason, after macOS's "ctkcardtoken is trying to": a verb phrase,
+	// the Touch ID dialog's reason, after macOS's "nimble-enclave is trying to": a verb phrase,
 	// then who asks — an agent adds that itself, a key here takes Requester's
 	prompt := "open token " + t.Name
 	var local string
