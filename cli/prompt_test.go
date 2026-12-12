@@ -1,4 +1,4 @@
-package nimble
+package cli
 
 import (
 	"errors"

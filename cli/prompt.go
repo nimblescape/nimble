@@ -1,4 +1,4 @@
-package nimble
+package cli
 
 import (
 	"bufio"
@@ -16,7 +16,8 @@ import (
 
 // Prompts use survey, like the GitHub CLI's: an editable default, a validator that asks again,
 // arrow keys and type-to-filter for lists. Without a terminal, Ask and Confirm read a line
-// from stdin (scripts can pipe answers) and the Arg helpers fail on a missing value.
+// from stdin (scripts can pipe answers) and the Arg helpers fail on a missing value. Every
+// prompt writes to stderr: stdout carries only the result of a command.
 
 var stdin = bufio.NewReader(os.Stdin)
 
@@ -35,7 +36,7 @@ func (r escReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-var promptIO = survey.WithStdio(escReader{os.Stdin}, os.Stdout, os.Stderr)
+var promptIO = survey.WithStdio(escReader{os.Stdin}, os.Stderr, os.Stderr)
 
 // ErrCancelled is returned when the user leaves a prompt with Ctrl+C or ESC.
 var ErrCancelled = errors.New("cancelled")
@@ -53,15 +54,15 @@ func cancelled(err error) error {
 	return err
 }
 
-// exitOnCancel ends nimble when a prompt without an error return is cancelled: Esc, Ctrl+C
-// or Ctrl+D is a graceful exit, status 0. Any other error of the prompt ends nimble with
-// status 1: a question without an answer never takes its default.
+// exitOnCancel ends the program when a prompt without an error return is cancelled: Esc,
+// Ctrl+C or Ctrl+D is a graceful exit, status 0. Any other error of the prompt ends the
+// program with status 1: a question without an answer never takes its default.
 func exitOnCancel(question string, err error) {
 	switch {
 	case err == nil:
 		return
 	case errors.Is(cancelled(err), ErrCancelled):
-		fmt.Println()
+		fmt.Fprintln(os.Stderr)
 		os.Exit(0)
 	default:
 		fmt.Fprintln(os.Stderr, Red("no answer to "+question+": "+err.Error()))
@@ -69,7 +70,7 @@ func exitOnCancel(question string, err error) {
 	}
 }
 
-// Interactive reports whether nimble can ask questions: stdin is a terminal.
+// Interactive reports whether the program can ask questions: stdin is a terminal.
 func Interactive() bool { return IsTerminal(os.Stdin) }
 
 // Input asks for a value with an editable default until validate (if any) accepts it.
@@ -144,7 +145,7 @@ func Checklist(message string, options, descs, checked []string) ([]string, erro
 }
 
 // descOption is how survey shows an option with its description: "option - description".
-// nimble shows the description in a column instead (see column).
+// This package shows the description in a column instead (see column).
 const (
 	descOption = `{{ if ne ($.GetDescription .CurrentOpt) "" }} - {{color "cyan"}}{{ $.GetDescription .CurrentOpt }}{{color "reset"}}{{end}}`
 	descColumn = `{{ $.GetDescription .CurrentOpt }}`
@@ -188,9 +189,9 @@ func Ask(question, def string) string {
 		}
 		return v
 	}
-	fmt.Printf("%s %s ", Cyan("?"), question)
+	fmt.Fprintf(os.Stderr, "%s %s ", Cyan("?"), question)
 	if def != "" {
-		fmt.Printf("[%s] ", def)
+		fmt.Fprintf(os.Stderr, "[%s] ", def)
 	}
 	line, _ := stdin.ReadString('\n')
 	if line = strings.TrimSpace(line); line == "" {
@@ -199,7 +200,7 @@ func Ask(question, def string) string {
 	return line
 }
 
-// Confirm asks a yes/no question; Esc, Ctrl+C, Ctrl+D or a closed terminal ends nimble
+// Confirm asks a yes/no question; Esc, Ctrl+C, Ctrl+D or a closed terminal ends the program
 // gracefully. Without an answer, it never takes the default.
 func Confirm(question string, def bool) bool {
 	stopSpinner()
@@ -236,7 +237,7 @@ func ConfirmOrCancel(question string, def bool) (bool, error) {
 // Pause shows an instruction and waits for Enter.
 func Pause(instruction string) {
 	stopSpinner()
-	fmt.Printf("%s %s — then press Enter ", Cyan("→"), instruction)
+	fmt.Fprintf(os.Stderr, "%s %s — then press Enter ", Cyan("→"), instruction)
 	_, _ = stdin.ReadString('\n')
 }
 

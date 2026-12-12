@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
@@ -48,7 +49,7 @@ func NewCmdPush() *cobra.Command {
 			}
 			if errs := config.Validate(setup.KnownTools()); len(errs) > 0 {
 				for _, e := range errs {
-					nimble.Warn(e.Error())
+					cli.Warn(e.Error())
 				}
 				return errors.New("fix these first (nimble host edit / template edit) — nothing was pushed")
 			}
@@ -107,9 +108,9 @@ func (p pending) empty() bool { return len(p.ahead) == 0 && len(p.changed) == 0 
 // show prints what goes out: the commits, the hand edits, and the changed files.
 func (p pending) show() {
 	if p.up != "" {
-		fmt.Println(nimble.Bold(p.name + " — to publish to " + p.up + ":"))
+		fmt.Println(cli.Bold(p.name + " — to publish to " + p.up + ":"))
 	} else {
-		fmt.Println(nimble.Bold(p.name + " — changed here (no upstream to publish to):"))
+		fmt.Println(cli.Bold(p.name + " — changed here (no upstream to publish to):"))
 	}
 	if len(p.ahead) > 0 {
 		fmt.Println("  commits:")
@@ -163,7 +164,7 @@ func publish(dir, message string, diff bool) error {
 	if p.up == "" {
 		if len(p.changed) > 0 {
 			p.show()
-			if err := commit(dir, nimble.Ask("Commit message?", message)); err != nil {
+			if err := commit(dir, cli.Ask("Commit message?", message)); err != nil {
 				return err
 			}
 		}
@@ -187,20 +188,20 @@ func publish(dir, message string, diff bool) error {
 	}
 	undo := func(why string) {
 		if ours() && gitRun(dir, nil, "reset", "-q", "HEAD~1") == nil {
-			nimble.Say(why + " — your edits are uncommitted again")
+			cli.Say(why + " — your edits are uncommitted again")
 		} else {
-			nimble.Say(why)
+			cli.Say(why)
 		}
 	}
 
-	nimble.Step("pull " + p.up)
+	cli.Step("pull " + p.up)
 	if err := Pull(dir); err != nil {
 		undo("nothing published")
 		return err
 	}
 	p = look(dir) // what goes out on top of what was just pulled
 	if p.empty() {
-		nimble.Say(p.name + ": nothing to publish")
+		cli.Say(p.name + ": nothing to publish")
 		return nil
 	}
 	p.show() // nimble changes shows the same
@@ -210,14 +211,14 @@ func publish(dir, message string, diff bool) error {
 			return err
 		}
 	}
-	if nimble.Interactive() {
-		yes, err := nimble.ConfirmOrCancel("Publish these?", true)
+	if cli.Interactive() {
+		yes, err := cli.ConfirmOrCancel("Publish these?", true)
 		if err != nil || !yes {
 			undo("nothing published")
 			return err
 		}
 		if ours() && message == def { // no -m: now the message for the edits
-			m, err := nimble.Input("Commit message for your edits?", def, nil)
+			m, err := cli.Input("Commit message for your edits?", def, nil)
 			if err != nil {
 				undo("nothing published")
 				return err
@@ -226,23 +227,23 @@ func publish(dir, message string, diff bool) error {
 				if err := gitRun(dir, nil, "commit", "--amend", "-q", "-m", m); err != nil {
 					return err
 				}
-				nimble.Say("committed: " + m)
+				cli.Say("committed: " + m)
 			}
 		}
 	}
 	for try := 1; ; try++ {
 		ahead := gitLines(dir, "log", "--oneline", "@{u}..HEAD")
 		if len(ahead) == 0 { // a git push from elsewhere published them while you were asked
-			nimble.Say(p.up + " has these commits already — nothing left to publish")
+			cli.Say(p.up + " has these commits already — nothing left to publish")
 			return nil
 		}
 		if err := (nimble.Cmd{Name: "git", Args: []string{"-C", dir, "push", "--quiet"}}).Do(); err == nil {
-			nimble.Say(fmt.Sprintf("published %d commit(s) to %s", len(ahead), p.up))
+			cli.Say(fmt.Sprintf("published %d commit(s) to %s", len(ahead), p.up))
 			return nil
 		} else if try == 3 {
 			return errors.New("push failed — " + p.name + " keeps the commits; try nimble push again")
 		}
-		nimble.Step("rejected — another machine pushed meanwhile: pull " + p.up + " again") // or the network
+		cli.Step("rejected — another machine pushed meanwhile: pull " + p.up + " again") // or the network
 		if err := Pull(dir); err != nil {
 			return err
 		}
@@ -293,7 +294,7 @@ func commit(dir, message string) error {
 	if err := (nimble.Cmd{Name: "git", Quiet: true, Args: []string{"-C", dir, "commit", "-m", message}}).Do(); err != nil {
 		return err
 	}
-	nimble.Say("committed: " + message)
+	cli.Say("committed: " + message)
 	return nil
 }
 
@@ -303,13 +304,13 @@ func checkTokens() error {
 	ts, err := seal.ListIn(seal.Dir())
 	bad := err != nil
 	if err != nil {
-		nimble.Warn(err.Error())
-		nimble.Step("nimble token remove <name> deletes a token that can't be read")
+		cli.Warn(err.Error())
+		cli.Step("nimble token remove <name> deletes a token that can't be read")
 	}
 	for _, t := range ts {
 		if !t.Sealed() {
 			bad = true
-			nimble.Warn(nimble.Tilde(t.Path) + " is a token in clear text: nimble never shares one — seal it (nimble token seal " + t.Name + ") or move it to " + nimble.Tilde(seal.LocalDir()))
+			cli.Warn(nimble.Tilde(t.Path) + " is a token in clear text: nimble never shares one — seal it (nimble token seal " + t.Name + ") or move it to " + nimble.Tilde(seal.LocalDir()))
 		}
 	}
 	if bad {

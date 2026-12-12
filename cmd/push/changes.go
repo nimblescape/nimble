@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/spf13/cobra"
 )
@@ -42,7 +43,7 @@ func NewCmdChanges() *cobra.Command {
 				p := look(d)
 				ps = append(ps, p)
 				if p.empty() {
-					nimble.Say(p.name + ": nothing changed since the last push")
+					cli.Say(p.name + ": nothing changed since the last push")
 					continue
 				}
 				p.show()
@@ -58,7 +59,7 @@ func NewCmdChanges() *cobra.Command {
 			}
 			if w := unpublished(ps); w != "" {
 				fmt.Println()
-				nimble.Warn(w)
+				cli.Warn(w)
 			}
 			return nil
 		},
@@ -97,10 +98,10 @@ func hostChanges(diff bool) error {
 	name := nimble.SnapshotHost()
 	changed, log := nimble.HostChanges()
 	if !changed {
-		nimble.Say("hosts/" + name + ".yaml: nothing changed here since the " + nimble.SnapshotInfo())
+		cli.Say("hosts/" + name + ".yaml: nothing changed here since the " + nimble.SnapshotInfo())
 		return nil
 	}
-	nimble.Say("hosts/" + name + ".yaml changed here:")
+	cli.Say("hosts/" + name + ".yaml changed here:")
 	if len(log) == 0 {
 		log = []string{"(edited by hand)"}
 	}
@@ -117,7 +118,7 @@ func hostChanges(diff bool) error {
 		}
 	}
 	fmt.Println()
-	nimble.Warn(hostPending(name))
+	cli.Warn(hostPending(name))
 	return nil
 }
 
@@ -131,7 +132,7 @@ func hostPending(name string) string {
 func WarnUnpublished() {
 	if nimble.IsSnapshot() {
 		if changed, _ := nimble.HostChanges(); changed {
-			nimble.Warn(hostPending(nimble.SnapshotHost()) + " (nimble changes shows it)")
+			cli.Warn(hostPending(nimble.SnapshotHost()) + " (nimble changes shows it)")
 		}
 		return
 	}
@@ -143,7 +144,7 @@ func WarnUnpublished() {
 		ps = append(ps, look(d))
 	}
 	if w := unpublished(ps); w != "" {
-		nimble.Warn(w + " (nimble changes shows them)")
+		cli.Warn(w + " (nimble changes shows them)")
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/keyval"
 	"github.com/nimblescape/nimble/cmd/repo"
 	"github.com/nimblescape/nimble/pkg/config"
@@ -113,7 +114,7 @@ func templateTable(ts []config.Template, def string) string {
 	for _, t := range ts {
 		mark := " "
 		if t.Name == def {
-			mark = nimble.Green("*")
+			mark = cli.Green("*")
 		}
 		sys, shell, tools := t.OS, t.Shell, strings.Join(t.Tools, ",")
 		if sys == "" {
@@ -134,7 +135,7 @@ func newShow() *cobra.Command {
 	return &cobra.Command{
 		Use: "show <name>", Short: "Print a template's YAML", Args: cobra.MaximumNArgs(1), ValidArgsFunction: completeTemplates,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "template", templateNames())
+			name, err := cli.Arg(args, 0, "template", templateNames())
 			if err != nil {
 				return err
 			}
@@ -161,7 +162,7 @@ func newCreate() *cobra.Command {
 		`),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "template name", nil)
+			name, err := cli.Arg(args, 0, "template name", nil)
 			if err != nil {
 				return err
 			}
@@ -203,7 +204,7 @@ func newCreate() *cobra.Command {
 				_ = os.Remove(config.TemplateFile(name))
 				return err
 			}
-			nimble.Say("wrote templates/" + name + ".yaml")
+			cli.Say("wrote templates/" + name + ".yaml")
 			return nimble.Record("templates: add "+name, "templates")
 		},
 	}
@@ -242,7 +243,7 @@ func newSet() *cobra.Command {
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeSet, // template, then key=value (tab completes keys and values)
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "template", templateNames())
+			name, err := cli.Arg(args, 0, "template", templateNames())
 			if err != nil {
 				return err
 			}
@@ -252,7 +253,7 @@ func newSet() *cobra.Command {
 					return err
 				}
 				if len(settings) == 0 {
-					nimble.Say("nothing changed")
+					cli.Say("nothing changed")
 					return nil
 				}
 			}
@@ -270,11 +271,11 @@ func newSet() *cobra.Command {
 				_ = os.WriteFile(config.TemplateFile(name), before, 0o644) // keep the file valid
 				return err
 			}
-			nimble.Say("updated templates/" + name + ".yaml")
+			cli.Say("updated templates/" + name + ".yaml")
 			if err := nimble.Record("templates: "+name+" "+strings.Join(settings, " "), "templates"); err != nil {
 				return err
 			}
-			nimble.Step("hosts made from it keep their copy — to copy it in again: nimble host set <host> template=" + name)
+			cli.Step("hosts made from it keep their copy — to copy it in again: nimble host set <host> template=" + name)
 			return nil
 		},
 	}
@@ -285,7 +286,7 @@ func newEdit() *cobra.Command {
 		Use: "edit <name>", Short: "Open a template's YAML in your editor (VS Code on a desktop) and check it", Args: cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeTemplates,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "template", templateNames())
+			name, err := cli.Arg(args, 0, "template", templateNames())
 			if err != nil {
 				return err
 			}
@@ -298,7 +299,7 @@ func newEdit() *cobra.Command {
 			if err := nimble.Record("templates: edit "+name, "templates"); err != nil {
 				return err
 			}
-			nimble.Step("hosts made from it keep their copy — to copy it in again: nimble host set <host> template=" + name)
+			cli.Step("hosts made from it keep their copy — to copy it in again: nimble host set <host> template=" + name)
 			return nil
 		},
 	}
@@ -309,14 +310,14 @@ func newDefault() *cobra.Command {
 		Use: "default <name>", Short: "Make a template the default (what host create offers, and machines without a host file get)", Args: cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeTemplates,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "template", templateNames())
+			name, err := cli.Arg(args, 0, "template", templateNames())
 			if err != nil {
 				return err
 			}
 			if err := config.SetDefaultTemplate(name); err != nil {
 				return err
 			}
-			nimble.Say("default template: " + name)
+			cli.Say("default template: " + name)
 			return nimble.Record("templates: default "+name, "nimble.yaml")
 		},
 	}
@@ -327,7 +328,7 @@ func newRemove() *cobra.Command {
 		Use: "remove <name>", Short: "Remove a template (hosts made from it keep their copy)", Args: cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeTemplates,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := nimble.Arg(args, 0, "template", templateNames())
+			name, err := cli.Arg(args, 0, "template", templateNames())
 			if err != nil {
 				return err
 			}

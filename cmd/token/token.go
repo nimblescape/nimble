@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
 	"github.com/nimblescape/nimble/seal"
@@ -118,7 +119,7 @@ func completeTokens(*cobra.Command, []string, string) ([]string, cobra.ShellComp
 // readSecret takes the secret from stdin when it is not a terminal (a pipe, a file), else
 // asks for it without showing it. A final line break is dropped.
 func readSecret(what string) ([]byte, error) {
-	if !nimble.Interactive() {
+	if !cli.Interactive() {
 		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64*1024+1))
 		if err != nil {
 			return nil, err
@@ -132,7 +133,7 @@ func readSecret(what string) ([]byte, error) {
 		}
 		return b, nil
 	}
-	s, err := nimble.Secret(what + " (not shown):")
+	s, err := cli.Secret(what + " (not shown):")
 	return []byte(s), err
 }
 
@@ -143,7 +144,7 @@ func recipients() ([]seal.Recipient, error) {
 	if err != nil || len(rs) > 0 {
 		return rs, err
 	}
-	if seal.EnclaveSupported() == nil && nimble.Interactive() && nimble.Confirm("No key to seal for yet. Create the sealing key of this Mac in its Secure Enclave now?", true) {
+	if seal.EnclaveSupported() == nil && cli.Interactive() && cli.Confirm("No key to seal for yet. Create the sealing key of this Mac in its Secure Enclave now?", true) {
 		if err := enclaveKey(); err != nil {
 			return nil, err
 		}
@@ -175,20 +176,20 @@ func newList() *cobra.Command {
 				err = errors.Join(errs...)
 			}
 			if err != nil {
-				nimble.Warn(err.Error())
+				cli.Warn(err.Error())
 			}
 			if len(all) == 0 {
-				nimble.Step("no tokens — add one: nimble token add <name> [key=value…]")
+				cli.Step("no tokens — add one: nimble token add <name> [key=value…]")
 				return nil
 			}
 			for _, t := range all {
-				nimble.Header(t.Name + "  " + nimble.Tilde(t.Path))
+				cli.Header(t.Name + "  " + nimble.Tilde(t.Path))
 				if !t.Sealed() {
-					nimble.Info("clear text", "this machine only, used as it is")
+					cli.Info("clear text", "this machine only, used as it is")
 					continue
 				}
 				if len(t.Labels) > 0 {
-					nimble.Info("labels", t.Labels.String())
+					cli.Info("labels", t.Labels.String())
 				}
 				here := map[string]bool{}
 				for _, n := range t.Openable() {
@@ -197,12 +198,12 @@ func newList() *cobra.Command {
 				var rs []string
 				for _, r := range t.Recipients() {
 					if here[r.Name] {
-						rs = append(rs, nimble.Green(r.Name+" (here)"))
+						rs = append(rs, cli.Green(r.Name+" (here)"))
 					} else {
 						rs = append(rs, r.Name)
 					}
 				}
-				nimble.Info("sealed for", strings.Join(rs, ", "))
+				cli.Info("sealed for", strings.Join(rs, ", "))
 			}
 			return nil
 		},
@@ -282,7 +283,7 @@ func newAdd() *cobra.Command {
 			if err := tok.Save(path); err != nil {
 				return err
 			}
-			nimble.Say(describe(tok) + " → " + nimble.Tilde(path))
+			cli.Say(describe(tok) + " → " + nimble.Tilde(path))
 			return record("tokens: add "+name, path)
 		},
 	}
@@ -360,7 +361,7 @@ func newSeal() *cobra.Command {
 			if err := t.Save(t.Path); err != nil {
 				return err
 			}
-			nimble.Say(describe(t) + " → " + nimble.Tilde(t.Path))
+			cli.Say(describe(t) + " → " + nimble.Tilde(t.Path))
 			return record("tokens: seal "+t.Name, t.Path)
 		},
 	}
@@ -388,7 +389,7 @@ func newPrint() *cobra.Command {
 				return err
 			}
 			defer clearBytes(secret)
-			if nimble.IsTerminal(os.Stdout) {
+			if cli.IsTerminal(os.Stdout) {
 				secret = append(secret, '\n')
 			}
 			_, err = os.Stdout.Write(secret)
@@ -480,14 +481,14 @@ func newReseal() *cobra.Command {
 				var lerr error
 				ts, lerr = seal.List()
 				if lerr != nil {
-					nimble.Warn(lerr.Error())
+					cli.Warn(lerr.Error())
 				}
 			}
 			for _, a := range args {
 				if fi, err := os.Stat(expand(a)); err == nil && fi.IsDir() {
 					more, err := seal.ListIn(expand(a))
 					if err != nil {
-						nimble.Warn(err.Error())
+						cli.Warn(err.Error())
 					}
 					ts = append(ts, more...)
 					continue
@@ -507,7 +508,7 @@ func newReseal() *cobra.Command {
 				if len(args) == 0 && !all && names(t.Recipients()) == want {
 					continue
 				}
-				nimble.Step("reseal " + t.Name + " (" + nimble.Tilde(t.Path) + ")")
+				cli.Step("reseal " + t.Name + " (" + nimble.Tilde(t.Path) + ")")
 				secret, err := t.Open()
 				if err != nil {
 					return err
@@ -520,14 +521,14 @@ func newReseal() *cobra.Command {
 				if err := t.Save(t.Path); err != nil {
 					return err
 				}
-				nimble.Say(describe(t))
+				cli.Say(describe(t))
 				if err := record("tokens: reseal "+t.Name, t.Path); err != nil {
 					return err
 				}
 				done++
 			}
 			if done == 0 {
-				nimble.Step("every token is sealed for the registered keys")
+				cli.Step("every token is sealed for the registered keys")
 			}
 			return nil
 		},
@@ -558,7 +559,7 @@ func newRemove() *cobra.Command {
 			name := strings.TrimSuffix(filepath.Base(path), ".yaml")
 			forGh := name == "gh"
 			if t, err := seal.Load(path); err != nil {
-				nimble.Warn("nimble can't read this token: " + err.Error())
+				cli.Warn("nimble can't read this token: " + err.Error())
 			} else {
 				name, forGh = t.Name, t.Labels["command"] == "gh"
 			}
@@ -567,19 +568,19 @@ func newRemove() *cobra.Command {
 					return err
 				}
 			}
-			if nimble.Interactive() && !nimble.Confirm("Delete the token "+name+" ("+nimble.Tilde(path)+")?", false) {
-				return nimble.ErrCancelled
+			if cli.Interactive() && !cli.Confirm("Delete the token "+name+" ("+nimble.Tilde(path)+")?", false) {
+				return cli.ErrCancelled
 			}
 			if err := os.Remove(path); err != nil {
 				return err
 			}
-			nimble.Say("deleted " + nimble.Tilde(path))
+			cli.Say("deleted " + nimble.Tilde(path))
 			// its program in ~/.local/bin and git's credential helper go with it: left behind,
 			// they would ask for a token that is gone, and the command and git would fail
 			err = errors.Join(setup.TokenShims(), setup.GitHelpers())
 			if forGh && setup.Darwin() { // nor does the next apply offer to seal gh's login again
 				decline(askSealGh)
-				nimble.Step("gh uses its own login again (gh auth login); nimble token setup seals it")
+				cli.Step("gh uses its own login again (gh auth login); nimble token setup seals it")
 			}
 			return errors.Join(err, record("tokens: remove "+name, path))
 		},

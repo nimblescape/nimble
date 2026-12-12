@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/update"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -72,15 +73,15 @@ func local(repoURL string, fresh bool) error {
 			return errors.New(nimble.Tilde(nimble.Repo()) + " exists but is not a git checkout")
 		}
 		if repoURL == "" && !fresh {
-			if !nimble.Interactive() {
+			if !cli.Interactive() {
 				return errors.New("no config repo at " + nimble.Tilde(nimble.Repo()) + " — pass --repo <owner/name or URL>, or --new")
 			}
-			choice, err := nimble.Select("No config repo at "+nimble.Tilde(nimble.Repo())+" yet:", []string{"create a new one", "clone an existing one"}, "")
+			choice, err := cli.Select("No config repo at "+nimble.Tilde(nimble.Repo())+" yet:", []string{"create a new one", "clone an existing one"}, "")
 			if err != nil {
 				return err
 			}
 			if fresh = strings.HasPrefix(choice, "create"); !fresh {
-				if repoURL, err = nimble.Input("Config repo (owner/name or URL):", "", func(v string) error {
+				if repoURL, err = cli.Input("Config repo (owner/name or URL):", "", func(v string) error {
 					if strings.Contains(v, ":") || strings.HasPrefix(v, "/") {
 						return nil
 					}
@@ -101,7 +102,7 @@ func local(repoURL string, fresh bool) error {
 		if !strings.Contains(repoURL, ":") && !strings.HasPrefix(repoURL, "/") {
 			repoURL = "https://github.com/" + repoURL + ".git"
 		}
-		nimble.Step("clone " + repoURL + " → " + nimble.Tilde(nimble.Repo()))
+		cli.Step("clone " + repoURL + " → " + nimble.Tilde(nimble.Repo()))
 		if err := nimble.Run("git", "clone", "-q", repoURL, nimble.Repo()); err != nil {
 			return errors.New("clone failed — for a private repo, log in first (gh auth login), then retry")
 		}
@@ -116,7 +117,7 @@ func local(repoURL string, fresh bool) error {
 	}
 	if setup.Darwin() {
 		fmt.Println()
-		nimble.Step("next on this Mac: nimble key enclave (daily SSH key in the Secure Enclave), then " +
+		cli.Step("next on this Mac: nimble key enclave (daily SSH key in the Secure Enclave), then " +
 			nimble.Tilde(nimble.RepoFile("macos", "touchid-sudo.sh")) + " (Touch ID for sudo)")
 	}
 	return nil
@@ -131,9 +132,9 @@ func InitHost(name string) error {
 	if !h.Managed() {
 		return fmt.Errorf("%s is an ssh entry (mode: %s), not a managed host", name, h.Mode)
 	}
-	nimble.Step("admin user " + h.AdminUser() + ", domain " + h.Domain)
+	cli.Step("admin user " + h.AdminUser() + ", domain " + h.Domain)
 
-	nimble.Step("check key login (hardware key)")
+	cli.Step("check key login (hardware key)")
 	if !remote.KeyLogin(name) {
 		if err := remote.Bootstrap(h); err != nil {
 			return err
@@ -141,17 +142,17 @@ func InitHost(name string) error {
 		if !remote.KeyLogin(name) {
 			return errors.New("key login as " + h.AdminUser() + " still fails — nothing was locked down")
 		}
-		nimble.Say("key login as " + h.AdminUser() + " works")
+		cli.Say("key login as " + h.AdminUser() + " works")
 	}
 
-	if err := nimble.Wait("send nimble", func() error { return remote.SendBinary(name) }); err != nil {
+	if err := cli.Wait("send nimble", func() error { return remote.SendBinary(name) }); err != nil {
 		return err
 	}
 	if err := update.SendConfig(name); err != nil { // a host set up before: what was changed there comes back first
 		return err
 	}
 
-	nimble.Step("harden + apply (sudo asks for " + h.AdminUser() + "'s password this one time)")
+	cli.Step("harden + apply (sudo asks for " + h.AdminUser() + "'s password this one time)")
 	setupCmd := `sudo "$HOME/.local/bin/nimble" harden --user ` + h.AdminUser() + ` --as ` + name +
 		` && "$HOME/.local/bin/nimble" apply --as ` + name
 	if err := hosts.Run(name, hosts.Opts{Fresh: true, Agent: true}, setupCmd); err != nil {
@@ -160,7 +161,7 @@ func InitHost(name string) error {
 	update.KeysSynced(name)
 	update.FinishHandovers()
 
-	nimble.Step("check sudo with the hardware key")
+	cli.Step("check sudo with the hardware key")
 	return hosts.Run(name, hosts.Opts{Fresh: true, Agent: true}, `sudo -k; sudo -v && echo "sudo with the hardware key: ok"`)
 }
 
@@ -173,9 +174,9 @@ func create() error {
 	}
 	dir := nimble.Repo()
 	domain := "default"
-	if nimble.Interactive() {
+	if cli.Interactive() {
 		var err error
-		if domain, err = nimble.Input("First administration domain (who runs your hosts):", domain, func(v string) error {
+		if domain, err = cli.Input("First administration domain (who runs your hosts):", domain, func(v string) error {
 			if v == "" || strings.ContainsAny(v, " /:") {
 				return errors.New("a short name without spaces")
 			}
@@ -185,7 +186,7 @@ func create() error {
 		}
 	}
 	machine := hosts.MachineName()
-	nimble.Step("new config repo → " + nimble.Tilde(dir) + " (domain " + domain + ", this machine: hosts/" + machine + ".yaml)")
+	cli.Step("new config repo → " + nimble.Tilde(dir) + " (domain " + domain + ", this machine: hosts/" + machine + ".yaml)")
 	if err := skeleton.Write(dir, domain, machine); err != nil {
 		return err
 	}
@@ -195,16 +196,16 @@ func create() error {
 		}
 	}
 	if _, err := exec.LookPath("gh"); err != nil || exec.Command("gh", "auth", "status").Run() != nil {
-		nimble.Step("publish it later: gh repo create <name> --private --source " + nimble.Tilde(dir) + " --push")
+		cli.Step("publish it later: gh repo create <name> --private --source " + nimble.Tilde(dir) + " --push")
 		return nil
 	}
-	if !nimble.Interactive() || !nimble.Confirm("Create a private GitHub repo for it and push?", true) {
-		nimble.Step("publish it later: gh repo create <name> --private --source " + nimble.Tilde(dir) + " --push")
+	if !cli.Interactive() || !cli.Confirm("Create a private GitHub repo for it and push?", true) {
+		cli.Step("publish it later: gh repo create <name> --private --source " + nimble.Tilde(dir) + " --push")
 		return nil
 	}
 	// A config repo in your own account is your configuration; one in an organization's
 	// account is a configuration shared by its members.
-	name, err := nimble.Input("Repo name (in your account; org/name shares the config with an organization):", "nimble-config", nil)
+	name, err := cli.Input("Repo name (in your account; org/name shares the config with an organization):", "nimble-config", nil)
 	if err != nil {
 		return err
 	}

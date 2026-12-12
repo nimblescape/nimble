@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
-	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/releases"
 	"github.com/nimblescape/nimble/pkg/versions"
 	"github.com/spf13/cobra"
@@ -52,7 +52,7 @@ func newUse() *cobra.Command {
 				return err
 			}
 			es := versions.Entries(p)
-			name, err := nimble.Arg(args, 0, "language", versions.Labels(es))
+			name, err := cli.Arg(args, 0, "language", versions.Labels(es))
 			if err != nil {
 				return err
 			}
@@ -61,7 +61,7 @@ func newUse() *cobra.Command {
 				return fmt.Errorf("no pin %q — known: %s", name, strings.Join(versions.Labels(es), ", "))
 			}
 			var raw []string
-			if err := nimble.Wait("releases of "+e.Label+" ("+e.Installer+")", func() (err error) {
+			if err := cli.Wait("releases of "+e.Label+" ("+e.Installer+")", func() (err error) {
 				raw, err = e.Source()
 				return err
 			}); err != nil {
@@ -82,14 +82,14 @@ func newUse() *cobra.Command {
 			}
 
 			if want == e.Current {
-				nimble.Say(e.Label + " is pinned to " + e.Current + " already")
+				cli.Say(e.Label + " is pinned to " + e.Current + " already")
 				return nil
 			}
 			if err := versions.Write(e, want); err != nil {
 				return err
 			}
-			nimble.Say(fmt.Sprintf("%s: %s → %s in toolchain/pins.yaml", e.Label, e.Current, want))
-			nimble.Step("install it: nimble update · share it: nimble push · hosts: nimble update all")
+			cli.Say(fmt.Sprintf("%s: %s → %s in toolchain/pins.yaml", e.Label, e.Current, want))
+			cli.Step("install it: nimble update · share it: nimble push · hosts: nimble update all")
 			return nil
 		},
 	}
@@ -145,7 +145,7 @@ func pick(e versions.Entry, list []string) (string, error) {
 	if def == "" && len(options) > 0 {
 		def = options[0]
 	}
-	chosen, err := nimble.Select("Version of "+e.Label+" (type to filter, ESC or Ctrl+C to cancel):", options, def)
+	chosen, err := cli.Select("Version of "+e.Label+" (type to filter, ESC or Ctrl+C to cancel):", options, def)
 	if err != nil {
 		return "", err
 	}

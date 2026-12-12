@@ -1,4 +1,4 @@
-package nimble
+package cli
 
 import (
 	"errors"
@@ -14,14 +14,14 @@ import (
 	"golang.org/x/term"
 )
 
-// A wait is a step nimble runs without asking or printing anything (a download, a build, an
+// A wait is a step the program runs without asking or printing anything (a download, a build, an
 // install). On a terminal a spinner turns in front of its line until the line ends with ✓,
 // or ✗ on an error, and the time it took:
 //
 //	⠹ send nimble          (while it runs)
 //	✓ send nimble  2.1s    (when it's done)
 //
-// Anything that prints in the meantime — nimble's own lines and prompts, a command's output,
+// Anything that prints in the meantime — the program's own lines and prompts, a command's output,
 // sudo about to ask for a password — first stops the spinner and leaves a plain step line
 // ("--- send nimble"), so nothing is drawn over a prompt.
 
@@ -29,7 +29,7 @@ var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"
 
 // spinOut is where the spinner draws; spinEnabled whether it may (tests change both).
 var (
-	spinOut     io.Writer = os.Stdout
+	spinOut     io.Writer = os.Stderr
 	spinEnabled           = IsTerminal(os.Stdout) && IsTerminal(os.Stderr) && os.Getenv("TERM") != "dumb"
 )
 
@@ -104,8 +104,12 @@ func (s *spinner) turn() {
 	}
 }
 
+// StopSpinner ends a running spinner's line as a plain step line, before something else
+// uses the terminal: a command with the terminal attached, sudo that may ask for a password.
+func StopSpinner() { stopSpinner() }
+
 // stopSpinner ends a running spinner's line as a plain step line, before something else
-// prints. Every line nimble prints and every prompt calls it.
+// prints. Every line of this package and every prompt calls it.
 func stopSpinner() {
 	spinMu.Lock()
 	s := spin
@@ -130,7 +134,7 @@ func spinning() bool {
 
 // fit shortens msg to the terminal's width: a line that wraps can't be redrawn in place.
 func fit(msg string) string {
-	w, _, err := term.GetSize(int(os.Stdout.Fd()))
+	w, _, err := term.GetSize(int(os.Stderr.Fd()))
 	if err != nil || w < 10 {
 		return msg
 	}
@@ -181,7 +185,7 @@ func Exec(cmd *exec.Cmd) error {
 	return err
 }
 
-// ExecOutput is Exec for a command whose stdout nimble reads.
+// ExecOutput is Exec for a command whose stdout the program reads.
 func ExecOutput(cmd *exec.Cmd) (string, error) {
 	var out strings.Builder
 	cmd.Stdout = &out

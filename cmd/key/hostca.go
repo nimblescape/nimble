@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -67,7 +68,7 @@ func newHostCA() *cobra.Command {
 				if err := os.Remove(path); err != nil {
 					return err
 				}
-				nimble.Say("removed keys/hostca/" + name + ".pub")
+				cli.Say("removed keys/hostca/" + name + ".pub")
 			case len(args) == 1:
 				return errors.New("the CA's line is missing: nimble key hostca " + name + " '@cert-authority <patterns> <key type> <key> [comment]'")
 			default:
@@ -81,7 +82,7 @@ func newHostCA() *cobra.Command {
 				if err := os.WriteFile(path, []byte(ca.Line()+"\n"), 0o644); err != nil {
 					return err
 				}
-				nimble.Say("keys/hostca/" + name + ".pub: vouches for " + strings.Join(ca.Patterns, ", "))
+				cli.Say("keys/hostca/" + name + ".pub: vouches for " + strings.Join(ca.Patterns, ", "))
 			}
 			if err := nimble.Record("keys: hostca "+name, "keys"); err != nil {
 				return err
@@ -89,7 +90,7 @@ func newHostCA() *cobra.Command {
 			if c, err := config.Load(); err == nil {
 				sshConfig(c)
 			}
-			nimble.Step("the hosts get it with nimble push, then nimble update all")
+			cli.Step("the hosts get it with nimble push, then nimble update all")
 			return nil
 		},
 	}
@@ -101,11 +102,11 @@ func newHostCA() *cobra.Command {
 func listHostCAs() error {
 	cas, err := keys.HostCAs()
 	if err != nil {
-		nimble.Warn(err.Error())
+		cli.Warn(err.Error())
 	}
-	nimble.Header("SSH host CAs (keys/hostca/)")
+	cli.Header("SSH host CAs (keys/hostca/)")
 	if len(cas) == 0 {
-		nimble.Step("none: ssh checks every host by the host key it saw first (known_hosts)")
+		cli.Step("none: ssh checks every host by the host key it saw first (known_hosts)")
 		return nil
 	}
 	hs, _ := config.Hosts()

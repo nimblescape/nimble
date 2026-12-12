@@ -3,6 +3,7 @@ package setup
 import (
 	"os/exec"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -22,7 +23,7 @@ func itermSettings() {
 	}
 	_ = exec.Command("defaults", "write", domain, "PrefsCustomFolder", "-string", dir).Run()
 	_ = exec.Command("defaults", "write", domain, "LoadPrefsFromCustomFolder", "-bool", "true").Run()
-	nimble.Say("iTerm2 loads its settings from " + nimble.Tilde(dir) + " (from its next start)")
+	cli.Say("iTerm2 loads its settings from " + nimble.Tilde(dir) + " (from its next start)")
 	// iTerm2 keeps this choice to itself (not in its preferences), so nimble can't set it
-	nimble.Say("note: to save changes back there, set iTerm2's Settings → General → Settings → Save changes: Automatically (once on each Mac)")
+	cli.Say("note: to save changes back there, set iTerm2's Settings → General → Settings → Save changes: Automatically (once on each Mac)")
 }

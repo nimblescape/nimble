@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/repo"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -40,11 +41,11 @@ func Pull(dir string) error {
 			return err
 		}
 		describe(dir, old, files)
-		if !nimble.Interactive() {
+		if !cli.Interactive() {
 			return fmt.Errorf("%s: nothing pulled — on a terminal, nimble push or nimble update resolves %s with you", nimble.Tilde(dir), strings.Join(files, ", "))
 		}
 		const now = "resolve them now in your editor"
-		choice, err := nimble.Select("The same lines were changed here and published from elsewhere:", []string{now, "stop here — nothing changes"}, now)
+		choice, err := cli.Select("The same lines were changed here and published from elsewhere:", []string{now, "stop here — nothing changes"}, now)
 		if err != nil {
 			return err
 		}
@@ -64,7 +65,7 @@ func Pull(dir string) error {
 // describe says what conflicts: the files, and the commits on both sides that touch them.
 func describe(dir, old string, files []string) {
 	name := nimble.Tilde(dir)
-	nimble.Warn(name + ": " + strings.Join(files, ", ") + " changed here and on another machine, in the same lines")
+	cli.Warn(name + ": " + strings.Join(files, ", ") + " changed here and on another machine, in the same lines")
 	show := func(label, revs string) {
 		if lines := gitLines(dir, append([]string{"log", "--oneline", revs, "--"}, files...)...); len(lines) > 0 {
 			fmt.Println("  " + label)
@@ -75,7 +76,7 @@ func describe(dir, old string, files []string) {
 	}
 	show("here, not published yet:", "@{u}.."+old)
 	show("published from elsewhere:", old+"..@{u}")
-	nimble.Say(name + " is as it was — nothing pulled yet")
+	cli.Say(name + " is as it was — nothing pulled yet")
 }
 
 // rebaseWithYou rebases onto the upstream again and resolves each conflict in the editor.
@@ -105,7 +106,7 @@ func rebaseWithYou(dir string) (err error) {
 			_ = gitRun(dir, nil, "rebase", "--skip") // resolved to what the upstream has: the commit is empty
 		}
 	}
-	nimble.Say(nimble.Tilde(dir) + ": resolved — your commits are on top of the published ones")
+	cli.Say(nimble.Tilde(dir) + ": resolved — your commits are on top of the published ones")
 	return nil
 }
 
@@ -117,22 +118,22 @@ func rebaseWithYou(dir string) (err error) {
 func stashClash(dir string) error {
 	name := nimble.Tilde(dir)
 	clash := conflicted(dir)
-	nimble.Warn(name + ": your uncommitted changes to " + strings.Join(clash, ", ") + " clash with what was pulled")
+	cli.Warn(name + ": your uncommitted changes to " + strings.Join(clash, ", ") + " clash with what was pulled")
 	keep := func(err error) error {
 		if e := gitRun(dir, nil, "reset", "--hard", "-q"); e != nil { // what was pulled; the stash has every change
 			return e
 		}
-		nimble.Say("your uncommitted changes wait in git's stash: git -C " + name + " stash pop puts them back")
-		if errors.Is(err, nimble.ErrCancelled) {
+		cli.Say("your uncommitted changes wait in git's stash: git -C " + name + " stash pop puts them back")
+		if errors.Is(err, cli.ErrCancelled) {
 			return nil // stopped: the pulled config still applies
 		}
 		return err
 	}
-	if len(clash) == 0 || !nimble.Interactive() {
+	if len(clash) == 0 || !cli.Interactive() {
 		return keep(nil)
 	}
 	const now = "resolve the clash now in your editor"
-	choice, err := nimble.Select("Your uncommitted changes:", []string{now, "keep them in the stash for now"}, now)
+	choice, err := cli.Select("Your uncommitted changes:", []string{now, "keep them in the stash for now"}, now)
 	if err != nil || choice != now {
 		return keep(err)
 	}
@@ -157,7 +158,7 @@ func Resolve(dir string, files []string) error {
 		paths[i] = filepath.Join(dir, f)
 	}
 	for {
-		nimble.Step("resolve " + strings.Join(files, ", ") + " in your editor: keep what should stay, remove the <<<<<<< ======= >>>>>>> lines, save and close")
+		cli.Step("resolve " + strings.Join(files, ", ") + " in your editor: keep what should stay, remove the <<<<<<< ======= >>>>>>> lines, save and close")
 		if err := editFiles(paths...); err != nil {
 			return err
 		}
@@ -166,18 +167,18 @@ func Resolve(dir string, files []string) error {
 			return nil
 		}
 		for _, p := range problems {
-			nimble.Warn(p)
+			cli.Warn(p)
 		}
-		if !nimble.Interactive() {
+		if !cli.Interactive() {
 			return errors.New("not resolved: " + strings.Join(problems, "; "))
 		}
 		const again = "open them again"
-		choice, err := nimble.Select("Not resolved yet:", []string{again, "stop — everything goes back to how it was"}, again)
+		choice, err := cli.Select("Not resolved yet:", []string{again, "stop — everything goes back to how it was"}, again)
 		if err != nil {
 			return err
 		}
 		if choice != again {
-			return nimble.ErrCancelled
+			return cli.ErrCancelled
 		}
 	}
 }
@@ -209,8 +210,8 @@ func hasMarkers(s string) bool {
 }
 
 func stopped(dir string) error {
-	nimble.Say("stopped — " + nimble.Tilde(dir) + " is as it was; nimble push or nimble update again resolves it")
-	return nimble.ErrCancelled
+	cli.Say("stopped — " + nimble.Tilde(dir) + " is as it was; nimble push or nimble update again resolves it")
+	return cli.ErrCancelled
 }
 
 // rebasing reports whether a rebase is in progress in dir.

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/nimblescape/nimble/cli"
 )
 
 // A host holds a snapshot of the config. Its own host file (tools, services, shell …) can be
@@ -77,7 +79,7 @@ func Record(message string, paths ...string) error {
 		return err
 	}
 	subject, _, _ := strings.Cut(message, "\n")
-	Say("committed: " + subject + " (nimble push publishes it)")
+	cli.Say("committed: " + subject + " (nimble push publishes it)")
 	return nil
 }
 
@@ -101,6 +103,6 @@ func noteHostChange(message string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	Say("recorded here: " + message + " (the workstation's next nimble update " + name + " takes it into the config repo)")
+	cli.Say("recorded here: " + message + " (the workstation's next nimble update " + name + " takes it into the config repo)")
 	return nil
 }

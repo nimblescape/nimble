@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/push"
 	"github.com/nimblescape/nimble/cmd/self"
 	"github.com/nimblescape/nimble/cmd/token"
@@ -51,23 +52,23 @@ func NewCmdUpdate() *cobra.Command {
 
 func local() error {
 	if nimble.IsSnapshot() { // a host: its config comes from the workstation
-		nimble.Step("config: " + nimble.SnapshotInfo() + " — new config: nimble update <this host> on the workstation")
+		cli.Step("config: " + nimble.SnapshotInfo() + " — new config: nimble update <this host> on the workstation")
 	} else if !nimble.IsCheckout() {
 		return errors.New("no config repo at " + nimble.Tilde(nimble.Repo()) + " — run nimble init")
 	}
 	if up := nimble.Git("rev-parse", "--abbrev-ref", "@{u}"); !nimble.IsSnapshot() && up != "" {
-		nimble.Step("pull " + up)
+		cli.Step("pull " + up)
 		if err := push.Pull(nimble.Repo()); err != nil { // a conflict is resolved, or nothing changes
 			return err
 		}
 	}
 	if p := config_personal(); p != "" {
-		nimble.Step("pull your personal layer")
+		cli.Step("pull your personal layer")
 		if err := push.Pull(p); err != nil {
-			nimble.Warn("personal layer not pulled: " + err.Error()) // the shared config still applies
+			cli.Warn("personal layer not pulled: " + err.Error()) // the shared config still applies
 		}
 	}
-	nimble.Step("apply")
+	cli.Step("apply")
 	before := setup.InstalledStamp()
 	applied := setup.Apply(setup.Options{Upgrade: true})
 	if applied != nil && !errors.Is(applied, setup.ErrTools) {
@@ -85,7 +86,7 @@ func local() error {
 	// last, so that a nimble installed above does it: a Mac's agent, its sealing key, gh's
 	// login sealed (asks first)
 	if err := token.SetupAfter(before); err != nil {
-		nimble.Warn("tokens: " + err.Error())
+		cli.Warn("tokens: " + err.Error())
 	}
 	return applied
 }
@@ -95,10 +96,10 @@ func local() error {
 func HardenHere() error {
 	name, missing := harden.Ready()
 	if missing != "" {
-		nimble.Step(nimble.Yellow("note: this machine isn't hardened yet — " + missing + ", then nimble update"))
+		cli.Step(cli.Yellow("note: this machine isn't hardened yet — " + missing + ", then nimble update"))
 		return nil
 	}
-	nimble.Step("harden (syncs the keys)")
+	cli.Step("harden (syncs the keys)")
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -143,19 +144,19 @@ func ToHosts(args []string) error {
 		}
 	}
 	if len(nimble.Lines(nimble.Git("status", "--porcelain"))) > 0 {
-		nimble.Step(nimble.Yellow("note: the hosts get the files as they are here, uncommitted changes included — nimble push commits and publishes them"))
+		cli.Step(cli.Yellow("note: the hosts get the files as they are here, uncommitted changes included — nimble push commits and publishes them"))
 	}
 	defer FinishHandovers()
 	return hosts.Each(list, func(h string) error {
 		if err := SendConfig(h); err != nil { // what was changed there comes back first
 			return err
 		}
-		if err := nimble.Wait("send nimble", func() error { return remote.SendBinary(h) }); err != nil {
+		if err := cli.Wait("send nimble", func() error { return remote.SendBinary(h) }); err != nil {
 			return err
 		}
 		// Each step runs whatever the one before did: a tool that fails to install must not keep
 		// the keys from being synced. The update fails if any of them failed.
-		nimble.Step("harden (syncs the keys), apply, services")
+		cli.Step("harden (syncs the keys), apply, services")
 		n := `"$HOME/.local/bin/nimble"`
 		if err := hosts.Run(h, hosts.Opts{Agent: true},
 			`sudo `+n+` harden --as `+h+`; r1=$?; `+n+` apply --upgrade --as `+h+`; r2=$?; sudo `+n+` service sync --as `+h+

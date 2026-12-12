@@ -25,6 +25,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
@@ -73,11 +74,11 @@ func Run(userName, as string) error {
 	if len(trusted) == 0 {
 		return fmt.Errorf("no trusted keys for domain %s in %s/keys", d.Name, repo)
 	}
-	nimble.Step("domain " + d.Name + ": " + fmt.Sprint(len(trusted)) + " trusted key(s)")
+	cli.Step("domain " + d.Name + ": " + fmt.Sprint(len(trusted)) + " trusted key(s)")
 
 	level := h.HardenLevel()
 	if level == "sudo" { // a host others administer: only sudo with the hardware key
-		nimble.Step("harden: sudo only (hosts/ file: harden: sudo)")
+		cli.Step("harden: sudo only (hosts/ file: harden: sudo)")
 		if err := pamRssh(); err != nil {
 			return err
 		}
@@ -101,7 +102,7 @@ func Run(userName, as string) error {
 		return err
 	}
 	if nimble.Field(nimble.Output("passwd", "-S", "root"), 1) != "L" { // 4. root
-		nimble.Say("lock the root password (no console login, no su)")
+		cli.Say("lock the root password (no console login, no su)")
 		if err := (nimble.Cmd{Name: "passwd", Args: []string{"-l", "root"}, Quiet: true}).Do(); err != nil {
 			return err
 		}
@@ -137,9 +138,9 @@ func loginKeys(lines []string) ([]string, error) {
 		return nil, err
 	}
 	types := UserKeyTypes(known)
-	nimble.Step(fmt.Sprintf("authorized_keys: %d key(s) of %s, the highest standard sshd here takes", len(login), strings.Join(types, ", ")))
+	cli.Step(fmt.Sprintf("authorized_keys: %d key(s) of %s, the highest standard sshd here takes", len(login), strings.Join(types, ", ")))
 	if !slices.Contains(types, "ssh-ed25519") && !keys.BackupHas(types) {
-		nimble.Warn("no YubiKey backup has a key of " + strings.Join(types, ", ") + " yet: only the Macs log in here, and only with an ssh that knows the type (nimble key yubikey <name> on Linux gives a YubiKey one)")
+		cli.Warn("no YubiKey backup has a key of " + strings.Join(types, ", ") + " yet: only the Macs log in here, and only with an ssh that knows the type (nimble key yubikey <name> on Linux gives a YubiKey one)")
 	}
 	return login, nil
 }
@@ -151,7 +152,7 @@ func loginKeys(lines []string) ([]string, error) {
 // stays and the audit reports it.
 func rootKeys() error {
 	ask := func() bool {
-		return nimble.Interactive() && nimble.Confirm("Remove it? (a backup goes to /var/backups/nimble)", true)
+		return cli.Interactive() && cli.Confirm("Remove it? (a backup goes to /var/backups/nimble)", true)
 	}
 	return removeRootKeys("/root/.ssh/authorized_keys", "/var/backups/nimble", ask)
 }
@@ -166,7 +167,7 @@ func removeRootKeys(path, backups string, ask func() bool) error {
 	if err != nil {
 		return err
 	}
-	nimble.Warn(path + " exists — unused while root can't log in, but its keys would work again if root login were allowed")
+	cli.Warn(path + " exists — unused while root can't log in, but its keys would work again if root login were allowed")
 	if !ask() {
 		return nil
 	}
@@ -182,7 +183,7 @@ func removeRootKeys(path, backups string, ask func() bool) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	nimble.Say("removed " + path + " (backup: " + backup + ")")
+	cli.Say("removed " + path + " (backup: " + backup + ")")
 	return nil
 }
 
@@ -224,8 +225,8 @@ func Ready() (name, missing string) {
 }
 
 func report(findings []Finding) error {
-	nimble.Header("Audit: the effective configuration")
-	r := &nimble.Report{}
+	cli.Header("Audit: the effective configuration")
+	r := &cli.Report{}
 	for _, f := range findings {
 		if f.OK {
 			r.OK(f.Name, f.Detail)
@@ -313,7 +314,7 @@ func authorizedKeys(u *user.User, keys []string) error {
 	if want == string(cur) {
 		return userPath(path, nil, 0o600, uid, gid)
 	}
-	nimble.Say(fmt.Sprintf("authorize %d key(s) for %s", len(keys), u.Username))
+	cli.Say(fmt.Sprintf("authorize %d key(s) for %s", len(keys), u.Username))
 	return userPath(path, []byte(want), 0o600, uid, gid)
 }
 
@@ -347,7 +348,7 @@ func userPath(path string, data []byte, perm os.FileMode, uid, gid int) error {
 func pamLoads(module string) error {
 	missing := lddMissing(module)
 	if needsOpenSSL3(missing) {
-		nimble.Say("OpenSSL 3 for pam_rssh: this release's own OpenSSL is newer")
+		cli.Say("OpenSSL 3 for pam_rssh: this release's own OpenSSL is newer")
 		if _, err := nimble.AptInstall("libssl3t64"); err != nil {
 			if _, err2 := nimble.AptInstall("libssl3"); err2 != nil {
 				return fmt.Errorf("pam_rssh needs OpenSSL 3, and this release has no package for it: %v; %v", err, err2)
@@ -401,7 +402,7 @@ func pamRssh() error {
 	sum := sha256.Sum256(pamModule)
 	marker := PamVersion() + " " + hex.EncodeToString(sum[:]) + "\n"
 	if cur, err := os.ReadFile(module); err != nil || sha256.Sum256(cur) != sum {
-		nimble.Say("pam_rssh " + PamVersion() + " (sudo confirmed with a hardware key)")
+		cli.Say("pam_rssh " + PamVersion() + " (sudo confirmed with a hardware key)")
 		// a new file renamed into place: a sudo that is running keeps the module it has loaded
 		if err := replaceFile(module, pamModule, 0o644); err != nil {
 			return err
@@ -436,7 +437,7 @@ func sudoKeys(userName string, keys []string) error {
 	keyFile := filepath.Join(sudoKeysDir, userName+".keys")
 	want := strings.Join(keys, "\n") + "\n"
 	if nimble.ReadTrim(keyFile)+"\n" != want {
-		nimble.Say("sudo keys → " + keyFile)
+		cli.Say("sudo keys → " + keyFile)
 		if err := os.WriteFile(keyFile, []byte(want), 0o644); err != nil {
 			return err
 		}
@@ -450,7 +451,7 @@ func sudoKeys(userName string, keys []string) error {
 		if at < 0 {
 			return errors.New("/etc/pam.d/sudo has no @include common-auth line")
 		}
-		nimble.Say("sudo: confirmed with a hardware key through the forwarded agent (pam_rssh)")
+		cli.Say("sudo: confirmed with a hardware key through the forwarded agent (pam_rssh)")
 		if !nimble.Exists("/etc/pam.d/sudo.before-nimble") { // the original, from the first change
 			_ = os.WriteFile("/etc/pam.d/sudo.before-nimble", []byte(pam+"\n"), 0o644)
 		}
@@ -495,7 +496,7 @@ func sudoOnlyAdmin(userName string, allowed []string) error {
 	if f := strings.Split(nimble.Output("getent", "group", "sudo"), ":"); len(f) >= 4 && f[3] != "" {
 		for _, m := range strings.Split(f[3], ",") {
 			if m != userName && !contains(allowed, m) {
-				nimble.Say("remove " + m + " from group sudo")
+				cli.Say("remove " + m + " from group sudo")
 				if err := (nimble.Cmd{Name: "gpasswd", Args: []string{"-d", m, "sudo"}, Quiet: true}).Do(); err != nil {
 					return err
 				}
@@ -520,7 +521,7 @@ func contains(list []string, s string) bool {
 // declined, the rule stays and the audit reports it.
 func nopasswd(allowed []string) error {
 	ask := func(string) bool {
-		return nimble.Interactive() && nimble.Confirm("Comment it out? (sudo then asks for the hardware key, the password as fallback)", true)
+		return cli.Interactive() && cli.Confirm("Comment it out? (sudo then asks for the hardware key, the password as fallback)", true)
 	}
 	validate := func() error { return exec.Command("visudo", "-cq").Run() } // the whole sudoers must still parse
 	return disableNopasswd(append([]string{"/etc/sudoers"}, globSorted("/etc/sudoers.d/*")...), "/var/backups/nimble", ask, validate, allowed)
@@ -543,7 +544,7 @@ func disableNopasswd(files []string, backups string, ask func(rule string) bool,
 			if !NopasswdRule(l) || contains(allowed, strings.Fields(l)[0]) {
 				continue
 			}
-			nimble.Warn(file + ": " + strings.TrimSpace(l) + " — skips authentication, so sudo never asks for the hardware key")
+			cli.Warn(file + ": " + strings.TrimSpace(l) + " — skips authentication, so sudo never asks for the hardware key")
 			if !ask(l) {
 				continue
 			}
@@ -573,7 +574,7 @@ func disableNopasswd(files []string, backups string, ask func(rule string) bool,
 			_ = replaceFile(file, b, fi.Mode().Perm())
 			return fmt.Errorf("%s failed validation after the change — restored it", file)
 		}
-		nimble.Say("disabled the NOPASSWD rule(s) in " + file + " (backup: " + backup + ")")
+		cli.Say("disabled the NOPASSWD rule(s) in " + file + " (backup: " + backup + ")")
 	}
 	return nil
 }
@@ -742,7 +743,7 @@ func sshKnows() (func(query, name string) bool, error) {
 
 func sshd() error {
 	if !regexp.MustCompile(`(?m)^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf`).MatchString(nimble.ReadTrim("/etc/ssh/sshd_config")) {
-		nimble.Warn("/etc/ssh/sshd_config doesn't include sshd_config.d/*.conf — " + sshdConf + " won't apply")
+		cli.Warn("/etc/ssh/sshd_config doesn't include sshd_config.d/*.conf — " + sshdConf + " won't apply")
 	}
 	known, err := sshKnows()
 	if err != nil {
@@ -755,7 +756,7 @@ func sshd() error {
 	if nimble.ReadTrim(sshdConf)+"\n" == want {
 		return nil
 	}
-	nimble.Say("sshd: no root login, keys only, the exact lists of key exchanges, host keys and user keys")
+	cli.Say("sshd: no root login, keys only, the exact lists of key exchanges, host keys and user keys")
 	if err := os.WriteFile(sshdConf, []byte(want), 0o644); err != nil {
 		return err
 	}

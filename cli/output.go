@@ -1,17 +1,32 @@
-package nimble
+package cli
 
 import (
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+
+	"golang.org/x/term"
 )
 
-// ErrProblems makes nimble exit 1 after it has already reported why.
+// ErrProblems makes the program exit 1 after it has already reported why.
 var ErrProblems = errors.New("problems found")
 
-// colorEnabled is set if stdout is a terminal, respecting NO_COLOR.
-var colorEnabled = IsTerminal(os.Stdout) && os.Getenv("NO_COLOR") == ""
+// IsTerminal reports whether f is an interactive terminal: the terminal driver answers for
+// it. Being a character device isn't enough — /dev/null is one too, and under docker exec
+// or a service manager stdin can be another system's null device.
+func IsTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+
+// colorEnabled is set if stdout and stderr are both terminals, respecting NO_COLOR. The
+// colored words go to both (a report to stdout, a message to stderr), and neither may write
+// escape codes into a pipe or a file.
+var colorEnabled = IsTerminal(os.Stdout) && IsTerminal(os.Stderr) && os.Getenv("NO_COLOR") == ""
+
+// Say announces a change the program makes ("==> linked ~/.config/git/config"), on stderr.
+func Say(msg string) { stopSpinner(); fmt.Fprintf(os.Stderr, "%s %s\n", Bold("==>"), msg) }
+
+// Warn prints a warning on stderr.
+func Warn(msg string) { stopSpinner(); fmt.Fprintf(os.Stderr, "%s %s\n", Yellow("warning:"), msg) }
 
 func paint(code, s string) string {
 	if !colorEnabled {
@@ -26,19 +41,23 @@ func Green(s string) string  { return paint("32", s) }
 func Yellow(s string) string { return paint("33", s) }
 func Cyan(s string) string   { return paint("36", s) }
 
+// A report (Header, Info, Report) is the result of a command and goes to stdout. Progress
+// (Say, Step, Banner, Wait), warnings, prompts and errors go to stderr, so that a program
+// that reads stdout gets only the result.
+
 // Header starts a section of a report.
 func Header(title string) { stopSpinner(); fmt.Printf("\n%s\n", Bold(title)) }
 
-// Banner starts the output for one host.
+// Banner starts the output for one host, on stderr.
 func Banner(title string) {
 	stopSpinner()
-	fmt.Printf("\n%s\n", paint("1;36", "━━━ "+title+" ━━━"))
+	fmt.Fprintf(os.Stderr, "\n%s\n", paint("1;36", "━━━ "+title+" ━━━"))
 }
 
-// Step announces the next step of a longer operation.
-func Step(msg string) { stopSpinner(); fmt.Printf("%s %s\n", Bold("---"), msg) }
+// Step announces the next step of a longer operation, on stderr.
+func Step(msg string) { stopSpinner(); fmt.Fprintf(os.Stderr, "%s %s\n", Bold("---"), msg) }
 
-// Info prints a label and a value.
+// Info prints a label and a value of a report.
 func Info(label, value string) { stopSpinner(); fmt.Printf("  %-24s %s\n", label, value) }
 
 // Report collects check results and counts the problems.

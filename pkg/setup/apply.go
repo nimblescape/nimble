@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -48,7 +49,7 @@ func Apply(o Options) error {
 	}
 	if errs := config.Validate(KnownTools()); len(errs) > 0 {
 		for _, e := range errs {
-			nimble.Warn(e.Error())
+			cli.Warn(e.Error())
 		}
 		return fmt.Errorf("the config repo has %d problem(s) — fix them first (nimble doctor lists them)", len(errs))
 	}
@@ -60,7 +61,7 @@ func Apply(o Options) error {
 	if found {
 		hp = &self
 	} else {
-		nimble.Say("note: no host file for this machine (hosts/" + hosts.MachineName() + ".yaml) — using the default template")
+		cli.Say("note: no host file for this machine (hosts/" + hosts.MachineName() + ".yaml) — using the default template")
 	}
 	r, err := config.Resolve(c, hp)
 	if err != nil {
@@ -83,7 +84,7 @@ func Apply(o Options) error {
 		}
 	}
 	if nimble.Exists(filepath.Join(nimble.Home(), ".bash_profile")) {
-		nimble.Say("note: ~/.bash_profile exists, so bash login shells skip ~/.profile — move its lines into ~/.nimble/local.sh")
+		cli.Say("note: ~/.bash_profile exists, so bash login shells skip ~/.profile — move its lines into ~/.nimble/local.sh")
 	}
 	if err := links(c); err != nil {
 		return err
@@ -103,7 +104,7 @@ func Apply(o Options) error {
 	// the programs of the sealed tokens (their labels): git's credential helper; on a host,
 	// gh's login in clear text goes once a sealed token stands in for it
 	if err := GitHelpers(); err != nil {
-		nimble.Warn("git credential helper: " + err.Error())
+		cli.Warn("git credential helper: " + err.Error())
 	}
 	clearPlainGhLogin(tokens())
 	if err := LoginShell(r.Shell); err != nil {
@@ -115,14 +116,14 @@ func Apply(o Options) error {
 	if !o.NoTools {
 		if workstation { // not a tool to choose: every workstation needs it for its hardware keys
 			if err := SSHClient(o.Upgrade); err != nil {
-				nimble.Warn("ssh for the hardware keys: " + err.Error())
+				cli.Warn("ssh for the hardware keys: " + err.Error())
 				toolErr = ErrTools
 			} else if err := SSHConfig(c); err != nil { // a new ssh may know the post-quantum key's type
-				nimble.Warn("ssh config: " + err.Error())
+				cli.Warn("ssh config: " + err.Error())
 			}
 		}
 		if err := InstallTools(r.Tools); err != nil {
-			nimble.Warn(err.Error())
+			cli.Warn(err.Error())
 			toolErr = ErrTools
 		}
 		if o.Upgrade {
@@ -135,7 +136,7 @@ func Apply(o Options) error {
 	// after the tools: a token's program (its labels command and env) gets its stand-in in
 	// ~/.local/bin once it is installed
 	if err := TokenShims(); err != nil {
-		nimble.Warn("programs of the sealed tokens: " + err.Error())
+		cli.Warn("programs of the sealed tokens: " + err.Error())
 	}
 	before := InstalledStamp()
 	if err := SelfBuild(); err != nil { // a development checkout (NIMBLE_SRC); otherwise nothing
@@ -143,7 +144,7 @@ func Apply(o Options) error {
 	}
 	if Darwin() { // last: it runs the nimble just built
 		if err := AgentService(InstalledStamp() != before); err != nil {
-			nimble.Warn("nimble agent: " + err.Error())
+			cli.Warn("nimble agent: " + err.Error())
 		}
 	}
 	return toolErr
@@ -158,7 +159,7 @@ func backup(rel string) error {
 	if err := os.Rename(filepath.Join(nimble.Home(), rel), dst); err != nil {
 		return err
 	}
-	nimble.Say("moved old ~/" + rel + " to " + nimble.Tilde(nimble.BackupDir()) + "/")
+	cli.Say("moved old ~/" + rel + " to " + nimble.Tilde(nimble.BackupDir()) + "/")
 	return nil
 }
 
@@ -237,9 +238,9 @@ func stub(name string, farm bool) error {
 		return nil
 	}
 	if ours {
-		nimble.Say("updated ~/" + name)
+		cli.Say("updated ~/" + name)
 	} else {
-		nimble.Say("wrote ~/" + name)
+		cli.Say("wrote ~/" + name)
 	}
 	return os.WriteFile(path, []byte(want), 0o644)
 }
@@ -280,7 +281,7 @@ func links(c *config.Config) error {
 		if err := os.Symlink(src, dst); err != nil {
 			return err
 		}
-		nimble.Say("linked ~/" + l.To)
+		cli.Say("linked ~/" + l.To)
 	}
 	return nil
 }
@@ -292,7 +293,7 @@ func hostGitconfig() {
 	if !nimble.Exists(p) {
 		_ = os.WriteFile(p, []byte("# Host-specific git settings (not part of the nimble repo).\n"), 0o644)
 	} else if strings.Contains(nimble.ReadTrim(p), "[user]") {
-		nimble.Say("note: ~/.gitconfig repeats shared settings — keep only host-specific ones there")
+		cli.Say("note: ~/.gitconfig repeats shared settings — keep only host-specific ones there")
 	}
 }
 
@@ -308,7 +309,7 @@ func SelfBuild() error {
 		return err
 	}
 	version := nimble.SourceVersion()
-	err := nimble.Wait("build nimble "+version+" from "+nimble.Tilde(nimble.SourceDir()), nimble.Cmd{Name: "go", Dir: nimble.SourceDir(), Env: []string{"CGO_ENABLED=0"},
+	err := cli.Wait("build nimble "+version+" from "+nimble.Tilde(nimble.SourceDir()), nimble.Cmd{Name: "go", Dir: nimble.SourceDir(), Env: []string{"CGO_ENABLED=0"},
 		Args: []string{"build", "-trimpath", "-ldflags", "-s -w -X main.version=" + version, "-o", tmp, "."}}.Do)
 	if err != nil {
 		os.Remove(tmp)
@@ -322,7 +323,7 @@ func SelfBuild() error {
 	if err := os.Rename(tmp, bin); err != nil { // the running binary keeps its inode
 		return err
 	}
-	nimble.Say("~/.local/bin/nimble → " + version)
+	cli.Say("~/.local/bin/nimble → " + version)
 	return nil
 }
 
@@ -333,6 +334,6 @@ func removeStub(name string) {
 		return
 	}
 	if os.Remove(p) == nil {
-		nimble.Say("removed ~/" + name + " (no zsh on this machine)")
+		cli.Say("removed ~/" + name + " (no zsh on this machine)")
 	}
 }

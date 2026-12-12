@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
@@ -75,7 +76,7 @@ func node(p *config.Pins) error {
 		return err
 	}
 	if !nimble.Exists(filepath.Join(nodeBin(p), "node")) {
-		if err := nimble.Wait("node "+p.Node, nimble.Cmd{Name: "bash", Quiet: true, Args: []string{"-c",
+		if err := cli.Wait("node "+p.Node, nimble.Cmd{Name: "bash", Quiet: true, Args: []string{"-c",
 			`. "$NVM_DIR/nvm.sh" && nvm install --no-progress "$1"`, "nvm", p.Node}}.Do); err != nil {
 			return err
 		}
@@ -122,7 +123,7 @@ func nodePackages(p *config.Pins, latest bool) error {
 		if newest != "" {
 			target = pkg + "@" + newest
 		}
-		if err := nimble.Wait(fmt.Sprintf("npm install -g %s (was: %s)", target, orNone(have)), nimble.Cmd{Name: filepath.Join(bin, "npm"), Env: npmEnv(p),
+		if err := cli.Wait(fmt.Sprintf("npm install -g %s (was: %s)", target, orNone(have)), nimble.Cmd{Name: filepath.Join(bin, "npm"), Env: npmEnv(p),
 			Args: []string{"install", "-g", "--no-fund", "--no-audit", "--loglevel=error", target}}.Do); err != nil {
 			return err
 		}
@@ -151,7 +152,7 @@ func tsInstall(bin string, env []string) error {
 		}
 		msg = "TypeScript → " + plan.version + " (was: " + orNone(plan.installed) + ")"
 	}
-	return nimble.Wait(msg, nimble.Cmd{Name: ts, Env: env,
+	return cli.Wait(msg, nimble.Cmd{Name: ts, Env: env,
 		Args: []string{"install", "--global"}, Quiet: true, Stdin: strings.NewReader("")}.Do)
 }
 
@@ -249,7 +250,7 @@ func goTools(p *config.Pins) error {
 		if !strings.Contains(pkg, "@") {
 			pkg += "@latest"
 		}
-		if err := nimble.Wait("go install "+pkg, nimble.Cmd{Name: "go", Args: []string{"install", pkg}}.Do); err != nil {
+		if err := cli.Wait("go install "+pkg, nimble.Cmd{Name: "go", Args: []string{"install", pkg}}.Do); err != nil {
 			return err
 		}
 	}
@@ -268,13 +269,13 @@ func python(p *config.Pins) error {
 		return nil
 	}
 	if exec.Command("uv", "python", "find", "--no-project", "--no-config", p.Python).Run() != nil {
-		if err := nimble.Wait("python "+p.Python+" (uv)", nimble.Cmd{Name: "uv", Args: []string{"-q", "python", "install", p.Python}}.Do); err != nil {
+		if err := cli.Wait("python "+p.Python+" (uv)", nimble.Cmd{Name: "uv", Args: []string{"-q", "python", "install", p.Python}}.Do); err != nil {
 			return fmt.Errorf("%w — uv may not know Python %s yet: nimble update brings uv up to date", err, p.Python)
 		}
 	}
 	py := filepath.Join(localBin(), "python3")
 	if nimble.Output(py, "-c", "import platform; print(platform.python_version())") != p.Python {
-		if err := nimble.Wait("default python → "+p.Python, nimble.Cmd{Name: "uv", Args: []string{"-q", "python", "install", "--default", "--force", p.Python}}.Do); err != nil {
+		if err := cli.Wait("default python → "+p.Python, nimble.Cmd{Name: "uv", Args: []string{"-q", "python", "install", "--default", "--force", p.Python}}.Do); err != nil {
 			return err
 		}
 	}
@@ -295,7 +296,7 @@ func python(p *config.Pins) error {
 		if len(fields) == 0 || installed[fields[0]] {
 			continue
 		}
-		if err := nimble.Wait("uv tool install "+spec, nimble.Cmd{Name: "uv", Args: []string{"-q", "tool", "install", spec}}.Do); err != nil {
+		if err := cli.Wait("uv tool install "+spec, nimble.Cmd{Name: "uv", Args: []string{"-q", "tool", "install", spec}}.Do); err != nil {
 			return err
 		}
 	}
@@ -322,7 +323,7 @@ func rust(p *config.Pins) error {
 		}
 		defer os.RemoveAll(tmp)
 		init := filepath.Join(tmp, "rustup-init")
-		return nimble.Wait("rustup + rust "+p.Rust, func() error {
+		return cli.Wait("rustup + rust "+p.Rust, func() error {
 			if err := nimble.Download("https://static.rust-lang.org/rustup/dist/"+target+"/rustup-init", init); err != nil {
 				return err
 			}
@@ -335,7 +336,7 @@ func rust(p *config.Pins) error {
 	if strings.HasPrefix(nimble.Output(rustup, "default"), p.Rust+"-") {
 		return nil
 	}
-	return nimble.Wait("rust "+p.Rust+" (rustup default)", func() error {
+	return cli.Wait("rust "+p.Rust+" (rustup default)", func() error {
 		if err := (nimble.Cmd{Name: rustup, Quiet: true, Args: []string{"toolchain", "install", "--profile", "default", p.Rust}}).Do(); err != nil {
 			return err
 		}

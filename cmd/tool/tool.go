@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/update"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -49,12 +50,12 @@ func uninstall(names []string) error {
 		case !ok:
 			return fmt.Errorf("unknown tool %q", a)
 		case t.Remove == nil:
-			nimble.Say("note: " + a + ": " + setup.ErrNoRemove.Error())
+			cli.Say("note: " + a + ": " + setup.ErrNoRemove.Error())
 		case t.Installed():
 			if err := t.Remove(); err != nil {
 				return err
 			}
-			nimble.Say("removed " + a)
+			cli.Say("removed " + a)
 		}
 	}
 	return nil
@@ -144,16 +145,16 @@ func newList() *cobra.Command {
 				state := "  "
 				switch {
 				case wanted[t.Name] && t.Installed():
-					state = nimble.Green("✓ ")
+					state = cli.Green("✓ ")
 				case wanted[t.Name]:
-					state = nimble.Red("✗ ")
+					state = cli.Red("✗ ")
 				case t.Installed():
-					state = nimble.Yellow("• ")
+					state = cli.Yellow("• ")
 				}
 				fmt.Printf("%s%-10s %s\n", state, t.Name, t.Desc)
 			}
 			fmt.Println("\n✓ wanted and installed   ✗ wanted, missing   • installed, not managed by nimble")
-			fmt.Println("\n" + nimble.Bold("Pinned versions") + " (toolchain/pins.yaml) — nimble tool use picks one")
+			fmt.Println("\n" + cli.Bold("Pinned versions") + " (toolchain/pins.yaml) — nimble tool use picks one")
 			return check(false, false, nil, false)
 		},
 	}
@@ -179,7 +180,7 @@ func newSelect() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if remote && nimble.Interactive() {
+			if remote && cli.Interactive() {
 				// first take in what was changed on the host since its last snapshot
 				if err := update.ReadBack(h.Name); err != nil {
 					return err
@@ -195,18 +196,18 @@ func newSelect() *cobra.Command {
 // file's tools checked. Checked tools are added, unchecked ones removed (change warns and
 // asks first).
 func selectTools(h config.Host, remote bool) error {
-	if !nimble.Interactive() {
+	if !cli.Interactive() {
 		return errors.New("tool select needs a terminal — without one: nimble host set " + h.Name + " tools=a,b,c")
 	}
 	catalog := setup.CatalogFor(targetOS(remote))
 	names, descs, checked := addChoices(catalog, h.Tools)
-	chosen, err := nimble.Checklist("Tools for "+h.Name+" — check to add, uncheck to remove (space toggles, enter applies):", names, descs, checked)
+	chosen, err := cli.Checklist("Tools for "+h.Name+" — check to add, uncheck to remove (space toggles, enter applies):", names, descs, checked)
 	if err != nil {
 		return err
 	}
 	add, drop := picked(catalog, chosen, h.Tools)
 	if len(add) == 0 && len(drop) == 0 {
-		nimble.Say("nothing changed")
+		cli.Say("nothing changed")
 		return nil
 	}
 	return change(h, remote, add, drop)
@@ -237,7 +238,7 @@ func change(h config.Host, remote bool, add, drop []string) error {
 		if remote {
 			where = h.Name
 		}
-		nimble.Warn("removing from " + where + ":")
+		cli.Warn("removing from " + where + ":")
 		for _, d := range drop {
 			t, _ := setup.FindTool(d)
 			what := "uninstalled"
@@ -246,13 +247,13 @@ func change(h config.Host, remote bool, add, drop []string) error {
 			}
 			fmt.Printf("  %-10s %s\n", d, what)
 		}
-		if nimble.Interactive() {
-			yes, err := nimble.ConfirmOrCancel("Remove "+join(drop)+"?", false)
+		if cli.Interactive() {
+			yes, err := cli.ConfirmOrCancel("Remove "+join(drop)+"?", false)
 			if err != nil {
 				return err
 			}
 			if !yes {
-				nimble.Say("nothing removed")
+				cli.Say("nothing removed")
 				if drop = nil; len(add) == 0 {
 					return nil
 				}

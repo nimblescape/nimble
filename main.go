@@ -6,10 +6,9 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"os"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/push"
 	"github.com/nimblescape/nimble/cmd/root"
 	"github.com/nimblescape/nimble/pkg/hosts"
@@ -26,18 +25,8 @@ func main() {
 	nimble.Version = version
 	seal.HelperFolder = func() string { return nimble.CacheDir("enclave-helper") }
 
-	ran, err := root.NewRootCmd(version).ExecuteC()
+	ran, status := cli.Execute(root.NewRootCmd(version))
 	hosts.Cleanup()
-	status := 0
-	switch {
-	case errors.Is(err, nimble.ErrProblems):
-		status = 1 // already reported
-	case errors.Is(err, nimble.ErrCancelled):
-		fmt.Println() // Esc or Ctrl+C in a prompt: a graceful exit (0), not an error
-	case err != nil:
-		fmt.Fprintln(os.Stderr, nimble.Red("error:"), err)
-		status = 1
-	}
 	if remind(ran) && !nimble.IsChild() {
 		push.WarnUnpublished() // last, on stderr: $(nimble path) stays clean
 	}
@@ -49,18 +38,5 @@ func main() {
 // with the same warning), and the commands that programs run (git's credential helper, the
 // agent and its children).
 func remind(c *cobra.Command) bool {
-	if c == nil || nimble.IsForPrograms(c.Annotations) {
-		return false
-	}
-	switch c.Name() {
-	case cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd, "completion", "help", "changes":
-		return false
-	}
-	if p := c.Parent(); p != nil && p.Name() == "completion" { // nimble completion zsh, …
-		return false
-	}
-	if f := c.Flags().Lookup("help"); f != nil && f.Changed { // nimble … --help
-		return false
-	}
-	return true
+	return c != nil && !nimble.IsForPrograms(c.Annotations) && !cli.IsHelpOrCompletion(c) && c.Name() != "changes"
 }

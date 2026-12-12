@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
@@ -75,14 +76,14 @@ func Snapshot(name string) (string, error) {
 	// the workstation (Touch ID there). One in clear text never leaves this machine.
 	ts, err := seal.ListIn(filepath.Join(repo, "tokens"))
 	if err != nil {
-		nimble.Warn("tokens/: " + err.Error() + " — not sent")
+		cli.Warn("tokens/: " + err.Error() + " — not sent")
 	}
 	for _, t := range ts {
 		rel, err := filepath.Rel(repo, t.Path)
 		switch {
 		case err != nil || strings.HasPrefix(rel, ".."):
 		case !t.Sealed():
-			nimble.Warn(rel + " is a token in clear text: not sent to " + name + " (nimble token seal " + t.Name + ")")
+			cli.Warn(rel + " is a token in clear text: not sent to " + name + " (nimble token seal " + t.Name + ")")
 		default:
 			files = append(files, rel)
 		}
@@ -231,8 +232,8 @@ func FetchChanges(host string) (sent, now []byte, log []string, err error) {
 		return nil, nil, nil, fmt.Errorf("%q isn't a host name", host)
 	}
 	cmd := hosts.SSH(host, fetchScript(host))
-	cmd.Stderr = nimble.Stderr() // a YubiKey's PIN prompt
-	out, err := nimble.ExecOutput(cmd)
+	cmd.Stderr = cli.Stderr() // a YubiKey's PIN prompt
+	out, err := cli.ExecOutput(cmd)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read back from %s: %w", host, err)
 	}
@@ -268,17 +269,17 @@ func SendSnapshot(host string) error {
 	defer os.RemoveAll(dir)
 	tar := exec.Command("tar", "-C", dir, "--no-xattrs", "-czf", "-", ".")
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
-	tar.Stderr = nimble.Stderr()
+	tar.Stderr = cli.Stderr()
 	pipe, err := tar.StdoutPipe()
 	if err != nil {
 		return err
 	}
 	ssh := hosts.SSH(host, unpack)
-	ssh.Stdin, ssh.Stdout, ssh.Stderr = pipe, nimble.Stdout(), nimble.Stderr() // under a Wait: stop its spinner first
+	ssh.Stdin, ssh.Stdout, ssh.Stderr = pipe, cli.Stdout(), cli.Stderr() // under a Wait: stop its spinner first
 	if err := tar.Start(); err != nil {
 		return err
 	}
-	if err := nimble.Exec(ssh); err != nil {
+	if err := cli.Exec(ssh); err != nil {
 		_ = tar.Wait()
 		return err
 	}

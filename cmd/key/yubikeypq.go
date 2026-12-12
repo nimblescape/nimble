@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/keys"
-	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
 )
 
@@ -29,24 +29,24 @@ func yubikeyPQ(name string) bool {
 	_, err44 := keys.LoadYubiKeyMLDSA44(name)
 	for kind, err := range map[string]error{keys.KindYubiKeyPQ: errPQ, keys.KindYubiKeyMLDSA44: err44} {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			nimble.Warn("post-quantum key keys/" + kind + "/" + name + ": " + err.Error() + " — left as it is")
+			cli.Warn("post-quantum key keys/" + kind + "/" + name + ": " + err.Error() + " — left as it is")
 			return false
 		}
 	}
 	switch {
 	case errPQ == nil && err44 == nil:
-		nimble.Step("its post-quantum keys are in keys/" + keys.KindYubiKeyPQ + "/ and keys/" + keys.KindYubiKeyMLDSA44 + "/ already")
+		cli.Step("its post-quantum keys are in keys/" + keys.KindYubiKeyPQ + "/ and keys/" + keys.KindYubiKeyMLDSA44 + "/ already")
 		return false
 	case errPQ != nil && err44 == nil: // its sealing key went with the ssh-mldsa87-p384 key
-		nimble.Warn("keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + " has no " + seal.CompositeType + " key next to it in keys/" +
+		cli.Warn("keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + " has no " + seal.CompositeType + " key next to it in keys/" +
 			keys.KindYubiKeyPQ + "/: nimble key remove " + keys.KindYubiKeyMLDSA44 + "/" + name + ", then again")
 		return false
 	case runtime.GOOS != "linux":
-		nimble.Step("no post-quantum keys on the YubiKey: nimble makes them on Linux (" + seal.CompositeType + " and " +
+		cli.Step("no post-quantum keys on the YubiKey: nimble makes them on Linux (" + seal.CompositeType + " and " +
 			seal.MLDSA44Ed25519Type + ", PIV through pcscd) — register the YubiKey there too")
 		return false
 	case !seal.FIDO2Tools():
-		nimble.Warn("no post-quantum keys on the YubiKey: they need the tools of libfido2 (nimble apply)")
+		cli.Warn("no post-quantum keys on the YubiKey: they need the tools of libfido2 (nimble apply)")
 		return false
 	}
 	serial := uint32(0) // the only YubiKey plugged in
@@ -55,7 +55,7 @@ func yubikeyPQ(name string) bool {
 	}
 	y, err := seal.OpenYubiKeyPIV(serial)
 	if err != nil {
-		nimble.Warn("no post-quantum key on the YubiKey: " + err.Error() + " (is pcscd running? nimble apply installs it)")
+		cli.Warn("no post-quantum key on the YubiKey: " + err.Error() + " (is pcscd running? nimble apply installs it)")
 		return false
 	}
 	defer y.Close()
@@ -63,44 +63,44 @@ func yubikeyPQ(name string) bool {
 	var pin, secret []byte
 	defer func() { clear(pin); clear(secret) }()
 	hmac := func(cred []byte) ([]byte, error) {
-		nimble.Step("the FIDO2 part (ML-KEM-1024 from its hmac-secret): enter the FIDO2 PIN, then touch the YubiKey when it blinks")
+		cli.Step("the FIDO2 part (ML-KEM-1024 from its hmac-secret): enter the FIDO2 PIN, then touch the YubiKey when it blinks")
 		return seal.SSHHMACSecret(cred)
 	}
 	if errPQ != nil {
 		k, p, s, err := makeYubiKeyPQ(y)
 		if err != nil {
-			nimble.Warn("no post-quantum key on the YubiKey: " + err.Error())
+			cli.Warn("no post-quantum key on the YubiKey: " + err.Error())
 			return false
 		}
 		pin, secret = p, s
 		if err := keys.SaveYubiKeyPQ(name, k); err != nil {
-			nimble.Warn("post-quantum key: " + err.Error())
+			cli.Warn("post-quantum key: " + err.Error())
 			return false
 		}
-		nimble.Say("added keys/" + keys.KindYubiKeyPQ + "/" + name + ".pub and its record " + name + ".yubikey (" +
+		cli.Say("added keys/" + keys.KindYubiKeyPQ + "/" + name + ".pub and its record " + name + ".yubikey (" +
 			seal.CompositeType + ": the ML-DSA-87 key, sealed for this YubiKey)")
 		pq, changed = keys.YubiKeyPQ{Name: name, Key: k}, true
 		hmac = func([]byte) ([]byte, error) { return bytes.Clone(secret), nil }
 	} else {
-		s, err := nimble.Secret("The YubiKey's PIV PIN?")
+		s, err := cli.Secret("The YubiKey's PIV PIN?")
 		if err != nil {
-			nimble.Warn("no " + seal.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
+			cli.Warn("no " + seal.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
 			return false
 		}
 		pin = []byte(s)
 	}
-	nimble.Step(fmt.Sprintf("post-quantum key on the YubiKey %d: %s, ML-DSA-44 + Ed25519 sealed for it with ML-KEM-1024 + P-384 (PIV slot 9d)",
+	cli.Step(fmt.Sprintf("post-quantum key on the YubiKey %d: %s, ML-DSA-44 + Ed25519 sealed for it with ML-KEM-1024 + P-384 (PIV slot 9d)",
 		y.Serial, seal.MLDSA44Ed25519Type))
 	k, err := y.CreateMLDSA44Ed25519(pq.Key, pin, hmac)
 	if err != nil {
-		nimble.Warn("no " + seal.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
+		cli.Warn("no " + seal.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
 		return changed
 	}
 	if err := keys.SaveYubiKeyMLDSA44(name, k); err != nil {
-		nimble.Warn(seal.MLDSA44Ed25519Type + " key: " + err.Error())
+		cli.Warn(seal.MLDSA44Ed25519Type + " key: " + err.Error())
 		return changed
 	}
-	nimble.Say("added keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + ".pub and its record " + name + ".yubikey (" +
+	cli.Say("added keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + ".pub and its record " + name + ".yubikey (" +
 		seal.MLDSA44Ed25519Type + ": the ML-DSA-44 + Ed25519 key, sealed for this YubiKey)")
 	return true
 }
@@ -117,15 +117,15 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 			pin, secret = nil, nil
 		}
 	}()
-	nimble.Step(fmt.Sprintf("post-quantum key on the YubiKey %d (firmware %s): %s, P-384 in PIV slot 9a, ML-DSA-87 sealed for it with ML-KEM-1024 + P-384 (PIV slot 9d)",
+	cli.Step(fmt.Sprintf("post-quantum key on the YubiKey %d (firmware %s): %s, P-384 in PIV slot 9a, ML-DSA-87 sealed for it with ML-KEM-1024 + P-384 (PIV slot 9d)",
 		y.Serial, y.Version, seal.CompositeType))
 	used, err := y.UsedSlots()
 	if err != nil {
 		return seal.YubiKeyPQ{}, nil, nil, err
 	}
 	if len(used) > 0 {
-		nimble.Warn("PIV slot(s) " + strings.Join(used, ", ") + " of this YubiKey hold a key already: a new key replaces it, and the old one is lost for good")
-		if !nimble.Confirm("Replace the key(s) in these slots?", false) {
+		cli.Warn("PIV slot(s) " + strings.Join(used, ", ") + " of this YubiKey hold a key already: a new key replaces it, and the old one is lost for good")
+		if !cli.Confirm("Replace the key(s) in these slots?", false) {
 			return seal.YubiKeyPQ{}, nil, nil, errors.New("the PIV slots are kept as they are")
 		}
 	}
@@ -134,7 +134,7 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 		return seal.YubiKeyPQ{}, nil, nil, err
 	}
 	if factoryPIN {
-		nimble.Step("the YubiKey's PIV PIN is still the factory PIN: choose one")
+		cli.Step("the YubiKey's PIV PIN is still the factory PIN: choose one")
 		if pin, err = newPIVSecret("PIN"); err != nil {
 			return seal.YubiKeyPQ{}, nil, nil, err
 		}
@@ -142,14 +142,14 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 			return seal.YubiKeyPQ{}, pin, nil, err
 		}
 	} else {
-		s, err := nimble.Secret("The YubiKey's PIV PIN?")
+		s, err := cli.Secret("The YubiKey's PIV PIN?")
 		if err != nil {
 			return seal.YubiKeyPQ{}, nil, nil, err
 		}
 		pin = []byte(s)
 	}
 	if factoryPUK {
-		nimble.Step("the YubiKey's PIV PUK is still the factory PUK, with which anyone can set a new PIN: choose one and keep it safe, it unblocks the PIN")
+		cli.Step("the YubiKey's PIV PUK is still the factory PUK, with which anyone can set a new PIN: choose one and keep it safe, it unblocks the PIN")
 		puk, err := newPIVSecret("PUK")
 		if err != nil {
 			return seal.YubiKeyPQ{}, pin, nil, err
@@ -162,7 +162,7 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 	}
 	mgmt := seal.DefaultPIVManagementKey()
 	if !factoryMgmt {
-		s, err := nimble.Secret("The YubiKey's PIV management key (hex)?")
+		s, err := cli.Secret("The YubiKey's PIV management key (hex)?")
 		if err != nil {
 			return seal.YubiKeyPQ{}, pin, nil, err
 		}
@@ -182,7 +182,7 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 		return seal.YubiKeyPQ{}, pin, nil, fmt.Errorf("one FIDO2 device must be plugged in, not %d", len(devices))
 	}
 	k, err := y.CreatePQ(mgmt, pin, func() ([]byte, []byte, error) {
-		nimble.Step("the FIDO2 part (ML-KEM-1024 from its hmac-secret): enter the FIDO2 PIN, then touch the YubiKey, twice")
+		cli.Step("the FIDO2 part (ML-KEM-1024 from its hmac-secret): enter the FIDO2 PIN, then touch the YubiKey, twice")
 		cred, hmac, err := seal.NewSSHFIDO2(devices[0])
 		secret = bytes.Clone(hmac) // CreatePQ clears hmac
 		return cred, hmac, err
@@ -193,20 +193,20 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 // newPIVSecret asks twice for a new PIV PIN or PUK of 6 to 8 characters.
 func newPIVSecret(what string) ([]byte, error) {
 	for {
-		a, err := nimble.Secret("New PIV " + what + " (6 to 8 characters)?")
+		a, err := cli.Secret("New PIV " + what + " (6 to 8 characters)?")
 		if err != nil {
 			return nil, err
 		}
 		if len(a) < 6 || len(a) > 8 {
-			nimble.Warn("a PIV " + what + " has 6 to 8 characters")
+			cli.Warn("a PIV " + what + " has 6 to 8 characters")
 			continue
 		}
-		b, err := nimble.Secret("The new PIV " + what + " again?")
+		b, err := cli.Secret("The new PIV " + what + " again?")
 		if err != nil {
 			return nil, err
 		}
 		if a != b {
-			nimble.Warn("the two " + what + "s differ")
+			cli.Warn("the two " + what + "s differ")
 			continue
 		}
 		return []byte(a), nil

@@ -6,8 +6,8 @@ import (
 	"sync"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
-	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/releases"
 	"github.com/nimblescape/nimble/pkg/versions"
 	"github.com/spf13/cobra"
@@ -79,7 +79,7 @@ func check(write, markdown bool, names []string, feature bool) error {
 	if markdown {
 		wg.Wait() // the daily workflow: what it prints is the pull request's text
 	} else {
-		_ = nimble.Wait("look up the newest releases", func() error { // a failed lookup: ✗ here, "could not check" below
+		_ = cli.Wait("look up the newest releases", func() error { // a failed lookup: ✗ here, "could not check" below
 			wg.Wait()
 			for _, l := range lookups {
 				if l.err != nil {
@@ -135,17 +135,17 @@ func check(write, markdown bool, names []string, feature bool) error {
 	for i, x := range pins {
 		feature := ""
 		if x.feature != "" {
-			feature = nimble.Yellow("   feature update: " + x.feature)
+			feature = cli.Yellow("   feature update: " + x.feature)
 		}
 		switch {
 		case x.err != "":
-			fmt.Printf("  %s %-30s %-9s could not check: %s\n", nimble.Yellow("?"), x.label, x.current, x.err)
+			fmt.Printf("  %s %-30s %-9s could not check: %s\n", cli.Yellow("?"), x.label, x.current, x.err)
 		case written[i] != "":
-			fmt.Printf("  %s %-30s %-9s → %s (written)\n", nimble.Green("✓"), x.label, x.current, nimble.Bold(written[i]))
+			fmt.Printf("  %s %-30s %-9s → %s (written)\n", cli.Green("✓"), x.label, x.current, cli.Bold(written[i]))
 		case x.latest != "":
-			fmt.Printf("  %s %-30s %-9s → %s%s\n", nimble.Cyan("↑"), x.label, x.current, nimble.Bold(x.latest), feature)
+			fmt.Printf("  %s %-30s %-9s → %s%s\n", cli.Cyan("↑"), x.label, x.current, cli.Bold(x.latest), feature)
 		default:
-			fmt.Printf("  %s %-30s %-9s up to date%s\n", nimble.Green("✓"), x.label, x.current, feature)
+			fmt.Printf("  %s %-30s %-9s up to date%s\n", cli.Green("✓"), x.label, x.current, feature)
 		}
 	}
 	fmt.Println()
@@ -153,17 +153,17 @@ func check(write, markdown bool, names []string, feature bool) error {
 	case write && updates == 0:
 		fmt.Println("Nothing written.")
 	case updates == 0:
-		fmt.Println(nimble.Green("No bugfix updates."))
+		fmt.Println(cli.Green("No bugfix updates."))
 	case write:
-		fmt.Printf("%s — install: nimble update · commit and share: nimble push\n", nimble.Bold(fmt.Sprintf("Updated %d pin(s) in toolchain/pins.yaml", updates)))
+		fmt.Printf("%s — install: nimble update · commit and share: nimble push\n", cli.Bold(fmt.Sprintf("Updated %d pin(s) in toolchain/pins.yaml", updates)))
 	default:
-		fmt.Printf("%s — nimble tool update writes them\n", nimble.Bold(fmt.Sprintf("%d bugfix update(s) available", updates)))
+		fmt.Printf("%s — nimble tool update writes them\n", cli.Bold(fmt.Sprintf("%d bugfix update(s) available", updates)))
 	}
 	if features > 0 {
 		fmt.Printf("%d feature update(s) available — read the release notes, then: nimble tool update (checklist) or nimble tool update <name> --feature\n", features)
 	}
 	if failed > 0 {
-		fmt.Printf("%s\n", nimble.Yellow(fmt.Sprintf("%d pin(s) could not be checked — try again later", failed)))
+		fmt.Printf("%s\n", cli.Yellow(fmt.Sprintf("%d pin(s) could not be checked — try again later", failed)))
 	}
 	return nil
 }
@@ -223,11 +223,11 @@ func choose(pins []pin, names []string, feature, markdown bool) (map[int]string,
 				case feature && x.feature != "":
 					pick[i] = x.feature
 				case feature:
-					nimble.Say(x.label + ": no feature update (nothing newer than its " + x.current + " line)")
+					cli.Say(x.label + ": no feature update (nothing newer than its " + x.current + " line)")
 				case x.latest != "":
 					pick[i] = x.latest
 				default:
-					nimble.Say(x.label + ": no bugfix update")
+					cli.Say(x.label + ": no bugfix update")
 				}
 			}
 			if !found {
@@ -236,7 +236,7 @@ func choose(pins []pin, names []string, feature, markdown bool) (map[int]string,
 		}
 		return pick, nil
 	}
-	if markdown || !nimble.Interactive() {
+	if markdown || !cli.Interactive() {
 		for i, x := range pins {
 			if x.latest != "" {
 				pick[i] = x.latest
@@ -263,7 +263,7 @@ func choose(pins []pin, names []string, feature, markdown bool) (map[int]string,
 	if len(labels) == 0 {
 		return pick, nil
 	}
-	chosen, err := nimble.MultiSelect("Updates to write into toolchain/pins.yaml (space toggles, enter writes):", labels, defaults)
+	chosen, err := cli.MultiSelect("Updates to write into toolchain/pins.yaml (space toggles, enter writes):", labels, defaults)
 	if err != nil {
 		return nil, err
 	}
