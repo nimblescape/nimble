@@ -23,7 +23,7 @@ import (
 //
 // Every command of nimblesec but farm create reads a farm configuration, a repository of its
 // own, from --farm or NIMBLESEC_FARM. With nimblesecFarm in nimble.yaml (owner/name), nimble
-// keeps a shallow clone of it in ~/.nimble/cache/src/nimblesec-farm, and the dotfiles point
+// keeps a shallow clone of it in ~/.nimble/cache/src/<name>, and the dotfiles point
 // NIMBLESEC_FARM there unless it is set already (see farmEnv). The clone is a copy to read:
 // the farm changes in a checkout of its own, which NIMBLESEC_FARM in local.sh can name.
 //
@@ -36,10 +36,30 @@ func nimblesecSrc() string { return nimble.CacheDir("src", "nimblesec") }
 
 func nimblesecBin() string { return filepath.Join(localBin(), "nimblesec") }
 
-// FarmFolder is the folder of the farm's clone in ~/.nimble/cache/src.
-const FarmFolder = "nimblesec-farm"
+// farmSrc is the clone of the farm repository owner/name: ~/.nimble/cache/src/<name>, a
+// folder with the repository's name ("" for no farm). NIMBLESEC_FARM names it (see farmEnv).
+func farmSrc(repo string) string {
+	if repo == "" {
+		return ""
+	}
+	return nimble.CacheDir("src", config.FarmName(repo))
+}
 
-func nimblesecFarmSrc() string { return nimble.CacheDir("src", FarmFolder) }
+// otherClones are the clones in ~/.nimble/cache/src that are neither the clone nimblesec is
+// built from nor the folder keep: the clones of earlier farms. Names ignore case, as on macOS.
+func otherClones(keep string) []string {
+	entries, _ := os.ReadDir(nimble.CacheDir("src"))
+	var other []string
+	for _, e := range entries {
+		dir := nimble.CacheDir("src", e.Name())
+		if !e.IsDir() || strings.EqualFold(e.Name(), "nimblesec") || strings.EqualFold(dir, keep) ||
+			!nimble.Exists(filepath.Join(dir, ".git")) {
+			continue
+		}
+		other = append(other, dir)
+	}
+	return other
+}
 
 func nimblesecInstalled() bool { return nimble.Exists(nimblesecBin()) }
 
@@ -90,9 +110,7 @@ func nimblesecRemove() error {
 			return err
 		}
 	}
-	if err := os.RemoveAll(nimblesecFarmSrc()); err != nil {
-		return err
-	}
+	farmSync("", false) // the farm's clones go, unless they have changes of their own
 	if err := os.RemoveAll(nimblesecSrc()); err != nil {
 		return err
 	}
@@ -110,7 +128,7 @@ func TerminalHosts() []string {
 	}
 	farm := os.Getenv("NIMBLESEC_FARM")
 	if farm == "" {
-		if farm = nimblesecFarmSrc(); !nimble.Exists(farm) {
+		if farm = farmSrc(nimblesecFarm()); farm == "" || !nimble.Exists(farm) {
 			return nil
 		}
 	}
@@ -147,26 +165,27 @@ func nimblesecFarm() string {
 }
 
 // farmSync makes the farm's clone match nimblesecFarm: cloned when missing, cloned anew when
-// it is of another repository, removed when nimble.yaml names none. With update, it also
-// takes the newest commit of main, unless the clone has changes of its own: nimble never
-// throws away a change. A failure is a warning: nimblesec still runs with --farm.
+// it is of another repository, and the clones of earlier farms removed, all of them when
+// nimble.yaml names none. With update, it also takes the newest commit of main. A clone with
+// changes of its own is never updated or removed: nimble never throws away a change. A
+// failure is a warning: nimblesec still runs with --farm.
 func farmSync(repo string, update bool) {
-	src := nimblesecFarmSrc()
+	src := farmSrc(repo)
+	for _, old := range otherClones(src) {
+		removeClone(old)
+	}
+	if repo == "" {
+		return
+	}
 	cloned := nimble.Exists(filepath.Join(src, ".git"))
-	if cloned && (repo == "" || farmOrigin(src) != githubURL(repo)) {
-		if farmChanged(src) {
-			cli.Warn(nimble.Tilde(src) + " has changes of its own — kept; it is no longer the farm of nimble.yaml")
+	if cloned && farmOrigin(src) != githubURL(repo) {
+		if !removeClone(src) {
 			return
 		}
-		if err := os.RemoveAll(src); err != nil {
-			cli.Warn("nimblesec farm: " + err.Error())
-			return
-		}
-		cli.Say("removed the farm clone " + nimble.Tilde(src))
 		cloned = false
 	}
 	switch {
-	case repo == "", cloned && !update:
+	case cloned && !update:
 		return
 	case cloned && farmChanged(src):
 		cli.Warn(nimble.Tilde(src) + " has changes of its own — not updated (change the farm in a checkout of your own and name it in NIMBLESEC_FARM)")
@@ -175,6 +194,21 @@ func farmSync(repo string, update bool) {
 	if err := fetchMain(repo, src); err != nil {
 		cli.Warn("nimblesec farm: " + err.Error())
 	}
+}
+
+// removeClone removes a clone that is no longer the farm of nimble.yaml, unless it has
+// changes of its own. It reports whether the clone is gone.
+func removeClone(src string) bool {
+	if farmChanged(src) {
+		cli.Warn(nimble.Tilde(src) + " has changes of its own — kept; it is no longer the farm of nimble.yaml")
+		return false
+	}
+	if err := os.RemoveAll(src); err != nil {
+		cli.Warn("nimblesec farm: " + err.Error())
+		return false
+	}
+	cli.Say("removed the clone " + nimble.Tilde(src) + " (no longer the farm of nimble.yaml)")
+	return true
 }
 
 // githubURL is the URL nimble clones a repository from (a variable: the tests clone from a
@@ -191,10 +225,12 @@ func farmChanged(src string) bool {
 		nimble.Output("git", "-C", src, "log", "--oneline", "origin/main..HEAD") != ""
 }
 
-// farmEnv is the line of the dotfiles that points NIMBLESEC_FARM at the farm's clone, unless
-// NIMBLESEC_FARM is set already (local.sh, a task of nimbleSEC) or there is no clone.
-func farmEnv() string {
-	d := `"$NIMBLE_HOME/cache/src/` + FarmFolder + `"`
+// farmEnv is the line of the dotfiles that points NIMBLESEC_FARM at the clone of the farm
+// repository owner/name, unless NIMBLESEC_FARM is set already (local.sh, a task of
+// nimbleSEC) or there is no clone. NIMBLESEC_FARM is the one name every tool uses for the
+// farm; the folder keeps the repository's name.
+func farmEnv(repo string) string {
+	d := `"$NIMBLE_HOME/cache/src/` + config.FarmName(repo) + `"`
 	return `[ -z "$NIMBLESEC_FARM" ] && [ -d ` + d + ` ] && export NIMBLESEC_FARM=` + d + `   # nimblesec: nimblesecFarm of nimble.yaml`
 }
 

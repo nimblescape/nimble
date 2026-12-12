@@ -364,6 +364,8 @@ func TestNimblesecFarm(t *testing.T) {
 		"owner/farm": true, "my-org/farm.config_1": true,
 		"farm": false, "owner/": false, "/farm": false, "owner/farm.git": false, "-owner/farm": false,
 		"owner/farm/x": false, "https://github.com/owner/farm": false, "owner/farm name": false,
+		"owner/.": false, "owner/..": false, "owner/nimblesec": false, "owner/nimbleSEC": false,
+		"owner/nimblesec-suicora": true,
 	} {
 		os.WriteFile(filepath.Join(dir, "nimble.yaml"), []byte(base+"nimblesecFarm: '"+farm+"'\n"), 0o644)
 		errs := Validate(tools)
