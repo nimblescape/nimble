@@ -148,7 +148,7 @@ func TestAgentSetup(t *testing.T) {
 	}
 	// a Mac's dotfiles point SSH_AUTH_SOCK at the agent; a host's don't
 	for _, name := range []string{".zshenv", ".bashrc", ".profile"} {
-		has := strings.Contains(strings.Join(stubBody(name), "\n"), "SSH_AUTH_SOCK")
+		has := strings.Contains(strings.Join(stubBody(name, false), "\n"), "SSH_AUTH_SOCK")
 		if has != Darwin() {
 			t.Errorf("%s: SSH_AUTH_SOCK line %v on darwin=%v", name, has, Darwin())
 		}

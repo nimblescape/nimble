@@ -33,6 +33,10 @@ type Config struct {
 	// use (nimble agent): a Go duration such as 15m; 0 asks every time. Each use extends it
 	// by another slice; locking the screen or sleep ends it. Default DefaultTokenGrant.
 	TokenGrant string `yaml:"tokenGrant,omitempty"`
+	// NimblesecFarm: the GitHub repository (owner/name) of the farm configuration that the
+	// tool nimblesec reads. Where nimblesec is installed, nimble keeps a clone of it and points
+	// NIMBLESEC_FARM there. Empty: no clone, NIMBLESEC_FARM is left alone.
+	NimblesecFarm string `yaml:"nimblesecFarm,omitempty"`
 }
 
 // DefaultTokenGrant is the grant without tokenGrant in nimble.yaml.
@@ -417,6 +421,9 @@ func Validate(tools []string) []error {
 			bad("nimble.yaml: tokenGrant %q (a duration such as 15m, 0 for every use, at most %s)", c.TokenGrant, MaxTokenGrant)
 		}
 	}
+	if c.NimblesecFarm != "" && (!RepoRe.MatchString(c.NimblesecFarm) || strings.HasSuffix(c.NimblesecFarm, ".git")) {
+		bad("nimble.yaml: nimblesecFarm %q (a GitHub repository: owner/name)", c.NimblesecFarm)
+	}
 	if len(c.Domains) == 0 {
 		bad("nimble.yaml: no domains")
 	}
@@ -582,6 +589,8 @@ var (
 	version = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	// FQDNRe is a full host name: at least two labels, lowercase.
 	FQDNRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	// RepoRe is a GitHub repository: owner/name.
+	RepoRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$`)
 )
 
 // ValidLabel checks the label of a domain's daily key. It ends the key's file name
