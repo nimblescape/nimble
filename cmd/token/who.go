@@ -332,6 +332,11 @@ func keyName(blob []byte) string {
 			return "the post-quantum key " + l.Label
 		}
 	}
+	for _, l := range keys.LocalMLDSA44s() {
+		if bytes.Equal(l.Blob(), blob) {
+			return "the " + seal.MLDSA44Ed25519Type + " key " + l.Label
+		}
+	}
 	yubis, _ := filepath.Glob(nimble.RepoFile("keys", "yubikey", "*.pub"))
 	for _, y := range yubis {
 		if same(y) {

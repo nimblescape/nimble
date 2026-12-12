@@ -38,14 +38,27 @@ func PQPath(label string) string {
 	return filepath.Join(nimble.Home(), ".ssh", "id_mldsa87_p384_"+label)
 }
 
-// PostQuantum returns the post-quantum keys of the domain's label, from every Mac, and those of
-// the YubiKey backups, which every domain trusts. They are not in Trusted: they authorize
-// only the login, they are never the last key of a domain, and pam_rssh (sudo) doesn't get
-// them.
+// postQuantumKinds are the inventory folders of the post-quantum keys, each with the one key
+// type it holds, and whether its keys belong to a Mac label (else to a YubiKey backup).
+var postQuantumKinds = map[string]struct {
+	typ string
+	mac bool
+}{
+	KindPQ:             {seal.CompositeType, true},
+	KindMLDSA44:        {seal.MLDSA44Ed25519Type, true},
+	KindYubiKeyPQ:      {seal.CompositeType, false},
+	KindYubiKeyMLDSA44: {seal.MLDSA44Ed25519Type, false},
+}
+
+// PostQuantum returns the post-quantum keys (ssh-mldsa87-p384 and ssh-mldsa44-ed25519) of the
+// domain's label, from every Mac, and those of the YubiKey backups, which every domain
+// trusts. A file whose key is not of its folder's type is left out. They are not in Trusted:
+// they authorize only the login, they are never the last key of a domain, and pam_rssh
+// (sudo) doesn't get them.
 func PostQuantum(d config.Domain) []Public {
 	var out []Public
 	for _, k := range Repo() {
-		if k.Type == seal.CompositeType && (k.Kind == KindPQ && k.Label == d.Label || k.Kind == KindYubiKeyPQ) {
+		if pk, ok := postQuantumKinds[k.Kind]; ok && k.Type == pk.typ && (!pk.mac || k.Label == d.Label) {
 			out = append(out, k)
 		}
 	}

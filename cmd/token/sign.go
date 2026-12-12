@@ -89,20 +89,35 @@ func localDaily(blob []byte) (keys.LocalDaily, bool) {
 	return keys.LocalDaily{}, false
 }
 
+// localMLDSA44 is this Mac's ssh-mldsa44-ed25519 key with this blob.
+func localMLDSA44(blob []byte) (keys.LocalMLDSA44, bool) {
+	for _, l := range keys.LocalMLDSA44s() {
+		if bytes.Equal(l.Blob(), blob) {
+			return l, true
+		}
+	}
+	return keys.LocalMLDSA44{}, false
+}
+
 func hasLocal(blob []byte) bool {
 	if _, ok := localPQ(blob); ok {
+		return true
+	}
+	if _, ok := localMLDSA44(blob); ok {
 		return true
 	}
 	_, ok := localDaily(blob)
 	return ok
 }
 
-// helperSign signs with a key of this Mac in the enclave helper (Touch ID): a post-quantum
-// key signs there, a daily key opens there and Go signs with it.
+// helperSign signs with a key of this Mac in the enclave helper (Touch ID): an
+// ssh-mldsa87-p384 key signs there; an ssh-mldsa44-ed25519 key and a daily key open there,
+// and Go signs with them.
 func helperSign(blob, data []byte, reason string) ([]byte, error) {
 	pq, isPQ := localPQ(blob)
+	pq44, isPQ44 := localMLDSA44(blob)
 	daily, isDaily := localDaily(blob)
-	if !isPQ && !isDaily {
+	if !isPQ && !isPQ44 && !isDaily {
 		return nil, errors.New("no such key on this Mac")
 	}
 	h, err := seal.EnclaveHelper()
@@ -112,6 +127,9 @@ func helperSign(blob, data []byte, reason string) ([]byte, error) {
 	if isPQ {
 		return h.Sign(pq.Key, data, reason)
 	}
+	if isPQ44 {
+		return h.SignMLDSA44Ed25519(pq44.Key, data, reason)
+	}
 	sig, err := h.SignEd25519(daily.Key, data, reason)
 	if err != nil {
 		return nil, err
@@ -120,9 +138,10 @@ func helperSign(blob, data []byte, reason string) ([]byte, error) {
 }
 
 // localIdentities are this Mac's keys for nimble agent's list of keys: the post-quantum keys
-// first, then the daily keys, each one in use before its old one. ssh finds them there for
-// their IdentityFile (~/.ssh/id_mldsa87_p384_<label>, ~/.ssh/id_ed25519_enclave_<label>),
-// and pam_rssh on a host tries them in this order.
+// first (ssh-mldsa87-p384, then ssh-mldsa44-ed25519), then the daily keys, each one in use
+// before its old one. ssh finds them there for their IdentityFile
+// (~/.ssh/id_mldsa87_p384_<label>, ~/.ssh/id_mldsa44_ed25519_<label>,
+// ~/.ssh/id_ed25519_enclave_<label>), and pam_rssh on a host tries them in this order.
 func localIdentities() []seal.AgentIdentity {
 	var out []seal.AgentIdentity
 	add := func(blob []byte, pub, what string) {
@@ -134,6 +153,9 @@ func localIdentities() []seal.AgentIdentity {
 	}
 	for _, l := range keys.LocalPQs() {
 		add(l.Blob(), keys.PQPath(l.Label)+".pub", "post-quantum key "+l.Label)
+	}
+	for _, l := range keys.LocalMLDSA44s() {
+		add(l.Blob(), keys.MLDSA44Path(l.Label)+".pub", seal.MLDSA44Ed25519Type+" key "+l.Label)
 	}
 	for _, l := range keys.LocalDailies() {
 		what := "daily key " + l.Label

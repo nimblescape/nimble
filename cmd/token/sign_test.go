@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,34 @@ func TestSignReason(t *testing.T) {
 // End to end: a real sshd trusts the daily key, and ssh logs in through an agent
 // whose signatures come from signFor. Needs OpenSSH's sshd: NIMBLE_TEST_SSHD=1.
 func TestSSHDAcceptsSignature(t *testing.T) {
+	k := newSoftKey(t)
+	sshdLogin(t, seal.Ed25519Type, "ed25519", k.blob, k.signer(new([]string)))
+}
+
+// The level below ssh-mldsa87-p384: an sshd that takes only ssh-mldsa44-ed25519 (OpenSSH 10.6)
+// accepts the agent's signature of such a key, made as for a Mac's or a YubiKey's key.
+func TestSSHDAcceptsMLDSA44Ed25519(t *testing.T) {
+	key, err := seal.NewMLDSA44Ed25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := seal.MLDSA44Ed25519Public(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := signer{
+		has: func(blob []byte) bool { return bytes.Equal(blob, pub.Blob()) },
+		sign: func(_, data []byte, _ string) ([]byte, error) {
+			return seal.SignMLDSA44Ed25519(key, pub, data)
+		},
+	}
+	sshdLogin(t, seal.MLDSA44Ed25519Type, "mldsa44-ed25519", pub.Blob(), s)
+}
+
+// sshdLogin logs in to a local sshd that takes only keys of type typ (host key type hostType
+// of ssh-keygen -t), with the key blob in an agent whose signatures come from signFor with s.
+// It starts the sshd only when NIMBLE_TEST_SSHD is set, and the local OpenSSH has the type.
+func sshdLogin(t *testing.T, typ, hostType string, blob []byte, s signer) {
 	if os.Getenv("NIMBLE_TEST_SSHD") == "" {
 		t.Skip("starts a local sshd: NIMBLE_TEST_SSHD=1")
 	}
@@ -140,28 +169,31 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 			t.Skip("no sshd")
 		}
 	}
+	if out, _ := exec.Command("ssh", "-Q", "PubkeyAcceptedAlgorithms").Output(); !slices.Contains(strings.Fields(string(out)), typ) {
+		t.Skip("this OpenSSH has no " + typ)
+	}
 	dir, err := os.MkdirTemp("", "nd") // short: unix socket paths are limited
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	k := newSoftKey(t)
 	me, _ := user.Current()
 
-	// sshd, as this user, trusting only the daily key
+	// sshd, as this user, trusting only the key, and only keys of its type
 	hostKey := filepath.Join(dir, "host")
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", hostType, "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen: %s", out)
 	}
 	auth := filepath.Join(dir, "authorized_keys")
-	os.WriteFile(auth, []byte(seal.Ed25519Type+" "+base64.StdEncoding.EncodeToString(k.blob)+" nimble-test\n"), 0o600)
+	os.WriteFile(auth, []byte(typ+" "+base64.StdEncoding.EncodeToString(blob)+" nimble-test\n"), 0o600)
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 	cfg := filepath.Join(dir, "sshd_config")
 	os.WriteFile(cfg, []byte(fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile %s\n"+
-		"StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nLogLevel VERBOSE\n",
-		port, hostKey, auth, filepath.Join(dir, "sshd.pid"))), 0o600)
+		"StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nLogLevel VERBOSE\n"+
+		"PubkeyAcceptedAlgorithms %s\n",
+		port, hostKey, auth, filepath.Join(dir, "sshd.pid"), typ)), 0o600)
 	var sshdLog bytes.Buffer
 	d := exec.Command(sshd, "-D", "-e", "-f", cfg)
 	d.Stderr = &sshdLog
@@ -200,8 +232,8 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 					msg := make([]byte, n)
 					c.Read(msg)
 					var answer []byte
-					if msg[0] == 11 { // REQUEST_IDENTITIES: the daily key
-						answer = append([]byte{12, 0, 0, 0, 1}, append(sshString(k.blob), sshString([]byte("nimble-test"))...)...)
+					if msg[0] == 11 { // REQUEST_IDENTITIES: the key
+						answer = append([]byte{12, 0, 0, 0, 1}, append(sshString(blob), sshString([]byte("nimble-test"))...)...)
 					} else {
 						answer = []byte{agentFailure}
 					}
@@ -227,7 +259,7 @@ func TestSSHDAcceptsSignature(t *testing.T) {
 			go seal.ServeAgent(c, seal.AgentOptions{Upstream: up,
 				Peer: func(net.Conn) string { return "ssh to 127.0.0.1" },
 				Answer: func(msg []byte, who string) []byte {
-					return signFor(msg, who, func(s string) { log = append(log, s) }, k.signer(new([]string)))
+					return signFor(msg, who, func(line string) { log = append(log, line) }, s)
 				},
 			})
 		}
@@ -332,21 +364,34 @@ func TestYubiKeySigner(t *testing.T) {
 	t.Setenv("NIMBLE_HOME", t.TempDir())
 	k := newSoftPQ(t)
 	rec := keys.YubiKeyPQ{Name: "safe", Key: seal.YubiKeyPQ{MLDSAPublic: k.key.MLDSA, P384Public: k.key.P384}}
-	list := yubikeyPQs
-	defer func() { yubikeyPQs = list }()
-	yubikeyPQs = func() []keys.YubiKeyPQ { return nil }
+	key44, err := seal.NewMLDSA44Ed25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub44, _ := seal.MLDSA44Ed25519Public(key44)
+	rec44 := keys.YubiKeyMLDSA44{Name: "safe", Key: seal.YubiKeyMLDSA44Ed25519{PublicKey: append(bytes.Clone(pub44.MLDSA), pub44.Ed25519...)}}
+	list := yubikeySSHKeys
+	defer func() { yubikeySSHKeys = list }()
+	yubikeySSHKeys = func() []yubikeySSHKey { return nil }
 	if agentSigner.has(k.key.Blob()) || len(yubikeyIdentities()) != 0 {
 		t.Fatal("a YubiKey key without a terminal")
 	}
-	yubikeyPQs = func() []keys.YubiKeyPQ { return []keys.YubiKeyPQ{rec} }
-	if !agentSigner.has(k.key.Blob()) || !yubikeySigner.has(k.key.Blob()) {
-		t.Fatal("the agent doesn't take the YubiKey's key")
+	yubikeySSHKeys = func() []yubikeySSHKey {
+		return yubikeySSHKeysOf([]keys.YubiKeyPQ{rec}, []keys.YubiKeyMLDSA44{rec44})
+	}
+	for _, blob := range [][]byte{k.key.Blob(), pub44.Blob()} {
+		if !agentSigner.has(blob) || !yubikeySigner.has(blob) {
+			t.Fatal("the agent doesn't take the YubiKey's keys")
+		}
 	}
 	if agentSigner.has(newSoftPQ(t).key.Blob()) {
 		t.Fatal("the agent takes a key that is neither this machine's nor a YubiKey's")
 	}
 	ids := yubikeyIdentities()
-	if len(ids) != 1 || !bytes.Equal(ids[0].Blob, k.key.Blob()) || ids[0].Comment != "yubikey-safe" {
+	if len(ids) != 2 || !bytes.Equal(ids[0].Blob, k.key.Blob()) || !bytes.Equal(ids[1].Blob, pub44.Blob()) || ids[0].Comment != "yubikey-safe" || ids[1].Comment != "yubikey-safe" {
 		t.Fatalf("identities %+v", ids)
+	}
+	if ks := yubikeySSHKeys(); ks[0].typ != seal.CompositeType || ks[1].typ != seal.MLDSA44Ed25519Type || !strings.Contains(ks[0].touches, "twice") || strings.Contains(ks[1].touches, "twice") {
+		t.Fatalf("keys %+v", ks)
 	}
 }

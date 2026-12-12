@@ -72,6 +72,32 @@ func TestSSHDConf(t *testing.T) {
 			t.Errorf("OpenSSH 9.6: no %q in\n%s", want, got)
 		}
 	}
+	// ssh -Q of OpenSSH 10.6p2 (Debian testing, 2026-12-12): ML-KEM-768 + X25519 and
+	// ML-KEM-768 + P-256, ML-DSA-44 + Ed25519 but no ML-DSA-87 + P-384; sshd has an
+	// ML-DSA-44 + Ed25519 host key (ssh-keygen -A makes it)
+	openssh106 := knows(map[string]string{
+		"kex":                      "diffie-hellman-group14-sha256,ecdh-sha2-nistp256,ecdh-sha2-nistp384,curve25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,mlkem768nistp256-sha256",
+		"HostKeyAlgorithms":        "ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,rsa-sha2-512",
+		"PubkeyAcceptedAlgorithms": "ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert,ecdsa-sha2-nistp256,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512",
+	})
+	got, err = SSHDConf(openssh106, classicalHostKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com\n",
+		"\nHostKeyAlgorithms ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert\n",
+		"\nPubkeyAcceptedAlgorithms ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("OpenSSH 10.6p2: no %q in\n%s", want, got)
+		}
+	}
+	// the same OpenSSH before ssh-keygen -A made the ML-DSA-44 + Ed25519 host key
+	got, _ = SSHDConf(openssh106, func(typ string) bool { return typ == "ssh-ed25519" })
+	if !strings.Contains(got, "\nHostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com\n") || !strings.Contains(got, "\nPubkeyAcceptedAlgorithms ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert\n") {
+		t.Errorf("OpenSSH 10.6p2, no ML-DSA-44 + Ed25519 host key:\n%s", got)
+	}
 	// an OpenSSH with ML-KEM and ML-DSA-87 + P-384: only the highest standard is left
 	future := knows(map[string]string{
 		"kex":                      "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
@@ -111,6 +137,8 @@ func TestLoginKeys(t *testing.T) {
 		"sk-ssh-ed25519@openssh.com AAAB yubikey-safe",
 		"sk-ecdsa-sha2-nistp256@openssh.com AAAC mac-old",
 		"ssh-mldsa87-p384 AAAD mac-ssh-pq",
+		"ssh-mldsa44-ed25519 AAAE mac-ssh-mldsa44",
+		"ssh-mldsa44-ed25519 AAAF yubikey-safe",
 	}
 	classical := knows(map[string]string{"PubkeyAcceptedAlgorithms": "ssh-ed25519,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com"})
 	got, err := LoginKeys(lines, classical)
@@ -122,9 +150,19 @@ func TestLoginKeys(t *testing.T) {
 	if err != nil || strings.Join(got, "|") != "ssh-mldsa87-p384 AAAD mac-ssh-pq" {
 		t.Errorf("OpenSSH with ML-DSA-87 + P-384: %q %v", got, err)
 	}
-	// a host that takes ML-DSA-87 + P-384 and a domain without such a key: no weaker key instead
+	// OpenSSH 10.6: ML-DSA-44 + Ed25519, the level below
+	openssh106 := knows(map[string]string{"PubkeyAcceptedAlgorithms": "ssh-ed25519,sk-ssh-ed25519@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert"})
+	got, err = LoginKeys(lines, openssh106)
+	if err != nil || strings.Join(got, "|") != "ssh-mldsa44-ed25519 AAAE mac-ssh-mldsa44|ssh-mldsa44-ed25519 AAAF yubikey-safe" {
+		t.Errorf("OpenSSH with ML-DSA-44 + Ed25519: %q %v", got, err)
+	}
+	// a host that takes ML-DSA-87 + P-384 or ML-DSA-44 + Ed25519, and a domain without such a
+	// key: no weaker key instead
 	if _, err := LoginKeys(lines[:3], pq); err == nil {
 		t.Error("no key of the highest standard, and no error")
+	}
+	if _, err := LoginKeys(lines[:4], openssh106); err == nil {
+		t.Error("no ML-DSA-44 + Ed25519 key, and no error")
 	}
 	if got := OfTypes(lines, Ed25519); len(got) != 2 {
 		t.Errorf("sudo keys %q", got)
@@ -150,6 +188,13 @@ func TestSSHDKeys(t *testing.T) {
 	// Ed25519 next to ML-DSA-87 + P-384: only the highest standard counts
 	if got := KeyViolations("pubkeyacceptedalgorithms ssh-mldsa87-p384,ssh-ed25519\n"); len(got) != 1 || got[0] != "pubkeyacceptedalgorithms ssh-ed25519, want only ssh-mldsa87-p384" {
 		t.Errorf("Ed25519 next to ML-DSA: %q", got)
+	}
+	// OpenSSH 10.6p2 hardened, and with Ed25519 left next to ML-DSA-44 + Ed25519
+	if got := KeyViolations("hostkeyalgorithms ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert\npubkeyacceptedalgorithms ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert\n"); got != nil {
+		t.Errorf("hardened OpenSSH 10.6p2: %q", got)
+	}
+	if got := KeyViolations("hostkeyalgorithms ssh-ed25519,ssh-mldsa44-ed25519\n"); len(got) != 1 || got[0] != "hostkeyalgorithms ssh-ed25519, want only ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert" {
+		t.Errorf("Ed25519 next to ML-DSA-44 + Ed25519: %q", got)
 	}
 	// a post-quantum type alone, with no ECC, is not in any level
 	if got := KeyViolations("pubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa87\n"); len(got) != 1 || !strings.HasPrefix(got[0], "pubkeyacceptedalgorithms ssh-mldsa87, want only ") {
