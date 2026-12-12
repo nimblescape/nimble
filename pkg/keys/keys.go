@@ -27,7 +27,7 @@ import (
 // Public is one key file in keys/.
 type Public struct {
 	Name               string // file name without .pub
-	Kind               string // "enclave", "pq" or "yubikey"
+	Kind               string // "enclave", "pq", "yubikey" or "yubikey-pq"
 	Machine            string // enclave and pq keys: the Mac
 	Label              string // enclave and pq keys: the daily key label
 	Type, Key, Comment string
@@ -42,10 +42,10 @@ func (p Public) Line() string { return strings.TrimSpace(p.Type + " " + p.Key + 
 // Path is the key's file in the repo.
 func (p Public) Path() string { return nimble.RepoFile("keys", p.Kind, p.Name+".pub") }
 
-// Repo lists all keys in keys/enclave, keys/pq and keys/yubikey.
+// Repo lists all keys in keys/enclave, keys/pq, keys/yubikey and keys/yubikey-pq.
 func Repo() []Public {
 	var out []Public
-	for _, kind := range []string{"enclave", KindPQ, "yubikey"} {
+	for _, kind := range []string{"enclave", KindPQ, "yubikey", KindYubiKeyPQ} {
 		files, _ := filepath.Glob(nimble.RepoFile("keys", kind, "*.pub"))
 		sort.Strings(files)
 		for _, f := range files {

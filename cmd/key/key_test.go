@@ -63,6 +63,7 @@ func TestRemoveTargets(t *testing.T) {
 		{Kind: "enclave", Name: "mac-ssh", Label: "ssh"},
 		{Kind: keys.KindPQ, Name: "mac-ssh", Label: "ssh"},
 		{Kind: "yubikey", Name: "safe"},
+		{Kind: keys.KindYubiKeyPQ, Name: "safe"},
 	}
 	names := func(ks []keys.Public) (out []string) {
 		for _, k := range ks {
@@ -75,6 +76,12 @@ func TestRemoveTargets(t *testing.T) {
 	}
 	if got := names(removeTargets(repo, "pq/mac-ssh")); len(got) != 1 || got[0] != "pq/mac-ssh" {
 		t.Errorf("pq/mac-ssh: %v", got)
+	}
+	if got := names(removeTargets(repo, "safe")); len(got) != 2 || got[0] != "yubikey/safe" || got[1] != "yubikey-pq/safe" {
+		t.Errorf("safe: %v, want the YubiKey's Ed25519 and post-quantum keys", got)
+	}
+	if got := names(removeTargets(repo, "yubikey-pq/safe")); len(got) != 1 || got[0] != "yubikey-pq/safe" {
+		t.Errorf("yubikey-pq/safe: %v", got)
 	}
 	if len(removeTargets(repo, "other")) != 0 {
 		t.Error("other")

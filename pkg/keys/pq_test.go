@@ -1,6 +1,8 @@
 package keys
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -142,4 +144,62 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// yubikeyPQ is a YubiKey's post-quantum key record with software keys.
+func yubikeyPQ(t *testing.T) seal.YubiKeyPQ {
+	t.Helper()
+	h := helperKey(t)
+	sealer, err := ecdh.P384().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seal.YubiKeyPQ{Serial: 12345678, Credential: []byte("credential"), KEMPublic: make([]byte, 1568),
+		SealerPublic: sealer.PublicKey().Bytes(), P384Public: h.P384Public, MLDSAPublic: h.MLDSAPublic,
+		SealedMLDSA: make([]byte, seal.SealedMLDSASize)}
+}
+
+func TestYubiKeyPQRepo(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("NIMBLE_HOME", repo)
+	if HasYubiKeyPQ() || len(YubiKeyPQs()) != 0 {
+		t.Fatal("an empty inventory has a YubiKey post-quantum key")
+	}
+	if _, err := LoadYubiKeyPQ("safe"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LoadYubiKeyPQ of none: %v", err)
+	}
+	if err := SaveYubiKeyPQ("safe", seal.YubiKeyPQ{Serial: 1}); err == nil {
+		t.Fatal("an incomplete record was saved")
+	}
+	k := yubikeyPQ(t)
+	if err := SaveYubiKeyPQ("safe", k); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveYubiKeyPQ("safe", k); err == nil {
+		t.Fatal("a record was replaced")
+	}
+	got, err := LoadYubiKeyPQ("safe")
+	if err != nil || got.Key.Serial != k.Serial || !bytes.Equal(got.Key.SealedMLDSA, k.SealedMLDSA) || !bytes.Equal(got.Blob(), k.Public().Blob()) {
+		t.Fatalf("LoadYubiKeyPQ = %+v %v", got, err)
+	}
+	if fi, err := os.Stat(YubiKeyPQPath("safe") + ".yubikey"); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("the record's mode: %v %v", fi, err)
+	}
+	if !HasYubiKeyPQ() || len(YubiKeyPQs()) != 1 {
+		t.Fatal("the saved key is not in the inventory")
+	}
+	line := seal.CompositeType + " " + base64.StdEncoding.EncodeToString(k.Public().Blob()) + " yubikey-safe"
+	for _, d := range []config.Domain{{Name: "home", Label: "ssh"}, {Name: "work", Label: "htl"}} {
+		pq := PostQuantum(d)
+		if len(pq) != 1 || pq[0].Kind != KindYubiKeyPQ || pq[0].Line() != line {
+			t.Errorf("domain %s: post-quantum %+v, want the YubiKey's key in every domain", d.Name, pq)
+		}
+		if len(Trusted(d)) != 0 {
+			t.Errorf("domain %s: the YubiKey's post-quantum key is trusted as a last key", d.Name)
+		}
+	}
+	os.WriteFile(YubiKeyPQPath("odd")+".yubikey", []byte("{}"), 0o644) // a broken record is left out
+	if len(YubiKeyPQs()) != 1 {
+		t.Error("a broken record is listed")
+	}
 }

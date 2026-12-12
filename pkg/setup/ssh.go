@@ -15,14 +15,15 @@ import (
 
 // SSHClient gives this workstation the ssh that works with nimble's keys and the YubiKey
 // backups, ykman (a YubiKey's FIDO PIN, which one is plugged in) and the tools of libfido2
-// (the sealing key of a YubiKey, nimble token key yubikey). macOS's own OpenSSH has no FIDO
+// (the sealing key of a YubiKey, nimble token key yubikey), and on Linux pcscd, through which
+// nimble reaches the PIV keys of a YubiKey's post-quantum key. macOS's own OpenSSH has no FIDO
 // support, so a Mac gets Homebrew's, linked: Homebrew's bin comes first in PATH, so it is
 // the ssh of every shell and of nimble. The daily key and the post-quantum key of a Mac are
 // in nimble agent, which every ssh reaches. Debian's openssh-client talks to FIDO keys
 // itself. upgrade also brings them up to date (nimble update).
 func SSHClient(upgrade bool) error {
 	if !Darwin() {
-		if _, err := nimble.AptInstall("openssh-client", "yubikey-manager", "fido2-tools"); err != nil {
+		if _, err := nimble.AptInstall("openssh-client", "yubikey-manager", "fido2-tools", "pcscd"); err != nil {
 			return err
 		}
 		if upgrade {

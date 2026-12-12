@@ -82,19 +82,48 @@ func fido2Run(input string, name string, args ...string) ([]string, error) {
 	return lines, nil
 }
 
+// fido2Credential creates a credential of the relying party rp with the hmac-secret
+// extension on the FIDO2 device (PIN, then touch) and returns its ID. user names the
+// credential's user.
+func fido2Credential(device, rp, user string) ([]byte, error) {
+	input := b64.EncodeToString(random(32)) + "\n" + rp + "\n" + user + "\n" + b64.EncodeToString(random(32)) + "\n"
+	lines, err := fido2Run(input, "fido2-cred", "-M", "-h", "-v", device, "eddsa")
+	if err != nil {
+		return nil, err
+	}
+	if len(lines) < 5 {
+		return nil, errors.New("fido2-cred returned no credential")
+	}
+	return decode64("credential ID", lines[4])
+}
+
+// fido2HMACSecret gets the hmac-secret of the credential cred of the relying party rp for
+// salt from the FIDO2 device (PIN, touch): 32 bytes.
+func fido2HMACSecret(device, rp string, cred, salt []byte) ([]byte, error) {
+	input := b64.EncodeToString(random(32)) + "\n" + rp + "\n" + b64.EncodeToString(cred) + "\n" + b64.EncodeToString(salt) + "\n"
+	lines, err := fido2Run(input, "fido2-assert", "-G", "-h", "-p", "-v", device)
+	if err != nil {
+		return nil, err
+	}
+	if len(lines) < 5 {
+		return nil, errors.New("fido2-assert returned no hmac-secret")
+	}
+	secret, err := decode64("hmac-secret", lines[len(lines)-1]) // the last line without -b
+	if err != nil {
+		return nil, err
+	}
+	if len(secret) != 32 {
+		clear(secret)
+		return nil, fmt.Errorf("fido2-assert returned an hmac-secret of %d bytes, not 32", len(secret))
+	}
+	return secret, nil
+}
+
 // NewFIDO2 creates a credential with the hmac-secret extension on the FIDO2 device (PIN,
 // then touch for the credential, again for the hmac-secret) and returns the recipient for
 // it, named name.
 func NewFIDO2(name, device string) (Recipient, error) {
-	input := b64.EncodeToString(random(32)) + "\n" + FIDO2RelyingParty + "\nnimble-seal\n" + b64.EncodeToString(random(32)) + "\n"
-	lines, err := fido2Run(input, "fido2-cred", "-M", "-h", "-v", device, "eddsa")
-	if err != nil {
-		return Recipient{}, err
-	}
-	if len(lines) < 5 {
-		return Recipient{}, errors.New("fido2-cred returned no credential")
-	}
-	cred, err := decode64("credential ID", lines[4])
+	cred, err := fido2Credential(device, FIDO2RelyingParty, "nimble-seal")
 	if err != nil {
 		return Recipient{}, err
 	}
@@ -109,22 +138,11 @@ func NewFIDO2(name, device string) (Recipient, error) {
 // fido2Derive gets the hmac-secret of the credential from the device (PIN, touch) and
 // derives the ML-KEM-1024 + P-384 key from it.
 func fido2Derive(device string, cred []byte) (hpke.PrivateKey, error) {
-	input := b64.EncodeToString(random(32)) + "\n" + FIDO2RelyingParty + "\n" + b64.EncodeToString(cred) + "\n" + b64.EncodeToString(fido2Salt[:]) + "\n"
-	lines, err := fido2Run(input, "fido2-assert", "-G", "-h", "-p", "-v", device)
-	if err != nil {
-		return nil, err
-	}
-	if len(lines) < 5 {
-		return nil, errors.New("fido2-assert returned no hmac-secret")
-	}
-	secret, err := decode64("hmac-secret", lines[len(lines)-1]) // the last line without -b
+	secret, err := fido2HMACSecret(device, FIDO2RelyingParty, cred, fido2Salt[:])
 	if err != nil {
 		return nil, err
 	}
 	defer clear(secret)
-	if len(secret) != 32 {
-		return nil, fmt.Errorf("fido2-assert returned an hmac-secret of %d bytes, not 32", len(secret))
-	}
 	return fido2Key(secret)
 }
 

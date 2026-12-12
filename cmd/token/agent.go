@@ -47,6 +47,11 @@ func NewCmdAgent() *cobra.Command {
 
 			On a Mac workstation nimble apply runs it as a launchd agent
 			(com.nimblescape.nimble.agent) and points SSH_AUTH_SOCK at it in every shell.
+
+			On Linux in a terminal, it also lists the post-quantum keys of the YubiKey backups
+			(keys/yubikey-pq/, ssh-mldsa87-p384) and signs with the one of the YubiKey plugged
+			in: its PIV PIN and its FIDO2 PIN are asked here, and the YubiKey wants two touches.
+			ssh offers such a key only where it knows the type.
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -111,10 +116,12 @@ func NewCmdAgent() *cobra.Command {
 				},
 				// the signatures for this Mac's daily keys and post-quantum keys — ssh logins,
 				// sudo on a host — nimble makes itself with the enclave helper, its Touch ID
-				// dialog saying what for; every other key's go to macOS's agent (logged)
-				Answer: func(msg []byte, who string) []byte { return signFor(msg, who, log, enclaveSigner) },
+				// dialog saying what for; on Linux in a terminal also those of the YubiKeys'
+				// post-quantum keys (yubikey.go); every other key's go to the agent upstream
+				// (logged)
+				Answer: func(msg []byte, who string) []byte { return signFor(msg, who, log, agentSigner) },
 				// these keys are in no other agent: nimble lists them in front of the others
-				Identities: localIdentities,
+				Identities: func() []seal.AgentIdentity { return append(localIdentities(), yubikeyIdentities()...) },
 			}
 			nimble.Say("nimble agent at " + nimble.Tilde(socket))
 			if upstream != "" {

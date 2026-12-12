@@ -2,9 +2,10 @@ name: Distros
 
 # Every week: finds the Debian and Ubuntu releases nimble supports (test/images.sh) — every
 # Debian from 13 on, every supported Ubuntu from 24.04 on, a new release (Debian 14,
-# Ubuntu 26.10 …) from the week its image appears — and runs the host and the workstation
-# test on each, on amd64 and arm64, with the image freshly pulled (point releases come with
-# it). The releases in development (debian:testing, ubuntu:devel) run too, as an early
+# Ubuntu 26.10 …) from the week its image appears — and runs the host test, the workstation
+# test and the pcscd test (nimble's own pcscd client against the pcscd of the release) on
+# each, on amd64 and arm64, with the image freshly pulled (point releases come with it).
+# The releases in development (debian:testing, ubuntu:devel) run too, as an early
 # warning: their failures don't fail the run. It also watches what nimble's cryptography
 # depends on, and each change fails its job with the recommended action:
 #
@@ -37,7 +38,7 @@ jobs:
         run: |
           images=$(test/images.sh --next --json)
           matrix=$(jq -c '{include: [.include[] as $i
-            | ("host", "workstation") as $test
+            | ("host", "workstation", "pcscd") as $test
             | ({amd64: "ubuntu-latest", arm64: "ubuntu-24.04-arm"} | to_entries[]) as $a
             | $i + {test: $test, arch: $a.key, runner: $a.value}]}' <<<"$images")
           echo "matrix=$matrix" >>"$GITHUB_OUTPUT"

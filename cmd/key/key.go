@@ -82,13 +82,18 @@ func newList() *cobra.Command {
 					}
 				}
 				for _, k := range keys.PostQuantum(d) {
-					fmt.Printf("  %-36s %s%s\n", keys.KindPQ+"/"+k.Name, k.Type+" (used where ssh and sshd know the type)", mark(k))
+					if k.Kind == keys.KindPQ { // the YubiKeys' are listed with the backups
+						fmt.Printf("  %-36s %s%s\n", k.Kind+"/"+k.Name, k.Type+" (used where ssh and sshd know the type)", mark(k))
+					}
 				}
 			}
 			nimble.Header("YubiKey backups — trusted in every domain")
 			for _, k := range keys.Repo() {
-				if k.Kind == "yubikey" {
-					fmt.Printf("  %-36s %s%s\n", "yubikey/"+k.Name, k.Type, mark(k))
+				switch k.Kind {
+				case "yubikey":
+					fmt.Printf("  %-36s %s%s\n", k.Kind+"/"+k.Name, k.Type, mark(k))
+				case keys.KindYubiKeyPQ:
+					fmt.Printf("  %-36s %s%s\n", k.Kind+"/"+k.Name, k.Type+" (used where ssh and sshd know the type)", mark(k))
 				}
 			}
 			if runtime.GOOS == "darwin" {
@@ -504,6 +509,15 @@ func newYubikey() *cobra.Command {
 			FIDO2 PIN; nimble creates a resident key on it (PIN and touch needed for every use)
 			and adds its public key to keys/yubikey/. Then label it and put it in its safe. A
 			YubiKey that carries a nimble key already is registered as it is, not overwritten.
+			This key is ssh-ed25519-sk (Ed25519).
+
+			On Linux, the YubiKey also gets a post-quantum key, ssh-mldsa87-p384 (ML-DSA-87 +
+			ECDSA P-384), in keys/yubikey-pq/: P-384 in PIV slot 9a (PIN once, touch for every
+			signature), and the ML-DSA-87 key sealed for this YubiKey with HPKE ML-KEM-1024 +
+			P-384 (ML-KEM-1024 from the hmac-secret of a FIDO2 credential, P-384 in PIV slot
+			9d). nimble talks to the PIV part through pcscd. A PIV PIN or PUK that still has
+			its factory value is replaced first. A YubiKey registered before gets its
+			post-quantum key when you run nimble key yubikey <name> again on Linux.
 
 			Every host trusts every registered backup after the next nimble update all. To
 			reach the hosts with a backup — on a new workstation, or when the daily key is lost
@@ -573,12 +587,19 @@ func newYubikey() *cobra.Command {
 				if subcommandNames[name] {
 					return fmt.Errorf("name %q is a subcommand of nimble key yubikey — another name", name)
 				}
+				var ok bool
 				if nimble.Exists(nimble.RepoFile("keys", "yubikey", name+".pub")) {
-					return fmt.Errorf("keys/yubikey/%s.pub exists — another name, or nimble key remove %s first", name, name)
-				}
-				ok, err := registerYubikey(keygen, name)
-				if err != nil {
-					return err
+					if _, err := keys.LoadYubiKeyPQ(name); err == nil || runtime.GOOS != "linux" {
+						return fmt.Errorf("keys/yubikey/%s.pub exists — another name, or nimble key remove %s first", name, name)
+					}
+					nimble.Step("'" + name + "' is registered: it gets its post-quantum key now")
+					plugIn(name)
+					ok = yubikeyPQ(name)
+				} else {
+					var err error
+					if ok, err = registerYubikey(keygen, name); err != nil {
+						return err
+					}
 				}
 				if ok {
 					added = append(added, name)
@@ -817,7 +838,11 @@ func registerYubikey(keygen, name string) (bool, error) {
 		}
 		pub = filepath.Join(tmp, "new.pub")
 	}
-	return addToRepo(pub, "yubikey", name)
+	added, err := addToRepo(pub, "yubikey", name)
+	if err != nil {
+		return added, err
+	}
+	return yubikeyPQ(name) || added, nil
 }
 
 func newRemove() *cobra.Command {
@@ -826,13 +851,14 @@ func newRemove() *cobra.Command {
 		Long: heredoc.Doc(`
 			Remove a key from keys/, and from every host at its next nimble update. The name of a
 			Mac's daily key (<machine>-<label>) also removes the post-quantum key of that Mac and
-			label; pq/<machine>-<label> removes only the post-quantum key. The last key that a
+			label; pq/<machine>-<label> removes only the post-quantum key. The name of a YubiKey also
+			removes its post-quantum key (yubikey-pq/<name>, with its record). The last key that a
 			domain trusts is refused.
 		`),
 		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 			var out []string
 			for _, k := range keys.Repo() {
-				if k.Kind == keys.KindPQ {
+				if k.Kind == keys.KindPQ || k.Kind == keys.KindYubiKeyPQ {
 					out = append(out, k.Kind+"/"+k.Name+"\t"+k.Kind)
 				} else {
 					out = append(out, k.Name+"\t"+k.Kind)
@@ -863,6 +889,11 @@ func newRemove() *cobra.Command {
 				if err := os.Remove(t.Path()); err != nil {
 					return err
 				}
+				if t.Kind == keys.KindYubiKeyPQ { // its record goes with it
+					if err := os.Remove(keys.YubiKeyPQPath(t.Name) + ".yubikey"); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+				}
 				nimble.Say("removed keys/" + t.Kind + "/" + t.Name + ".pub")
 				if err := keys.EndHandover(t.Kind + "/" + t.Name); err != nil { // nothing left to hand over to
 					return err
@@ -883,7 +914,7 @@ func newRemove() *cobra.Command {
 func keyNames() []string {
 	var names []string
 	for _, k := range keys.Repo() {
-		if k.Kind == keys.KindPQ {
+		if k.Kind == keys.KindPQ || k.Kind == keys.KindYubiKeyPQ {
 			names = append(names, k.Kind+"/"+k.Name)
 		} else {
 			names = append(names, k.Name)
