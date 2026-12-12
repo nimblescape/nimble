@@ -3,11 +3,84 @@ package harden
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nimblescape/nimble/pkg/keys"
 )
+
+// The audit of the host certificate, with certificates that ssh-keygen signs: it passes only
+// for a certificate of the Ed25519 host key, from a CA in keys/hostca, naming the fqdn, and
+// valid for 30 more days.
+func TestHostCertFinding(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("no ssh-keygen")
+	}
+	dir := t.TempDir()
+	keygen := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("ssh-keygen", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen %v: %v\n%s", args, err, out)
+		}
+	}
+	p := func(name string) string { return filepath.Join(dir, name) }
+	for _, k := range []string{"ca", "other", "ssh_host_ed25519_key"} {
+		keygen("-q", "-t", "ed25519", "-N", "", "-C", k, "-f", p(k))
+	}
+	keygen("-q", "-t", "ecdsa", "-N", "", "-f", p("ssh_host_ecdsa_key"))
+	caLine := func(name string) keys.HostCA {
+		b, _ := os.ReadFile(p(name + ".pub"))
+		ca, err := keys.ParseHostCA("@cert-authority *.example.io " + strings.TrimSpace(string(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ca.Name = name
+		return ca
+	}
+	cas := []keys.HostCA{caLine("ca")}
+	// sign writes the certificate of the Ed25519 host key, as host-cert.pub in its own folder
+	sign := func(name, ca, principals, validity string, extra ...string) string {
+		folder := p("cert-" + name)
+		os.Mkdir(folder, 0o700)
+		pub, _ := os.ReadFile(p("ssh_host_ed25519_key.pub"))
+		os.WriteFile(filepath.Join(folder, "key.pub"), pub, 0o644)
+		keygen(append(append([]string{"-q", "-s", p(ca), "-I", "host", "-n", principals, "-V", validity}, extra...), filepath.Join(folder, "key.pub"))...)
+		return filepath.Join(folder, "key-cert.pub")
+	}
+	now := time.Now()
+	soon := now.Add(10 * 24 * time.Hour).Format("20060102150405")
+	sshdT := func(certs ...string) string {
+		out := "port 22\nhostkey " + p("ssh_host_ecdsa_key") + "\nhostkey " + p("ssh_host_ed25519_key") + "\n"
+		for _, c := range certs {
+			out += "hostcertificate " + c + "\n"
+		}
+		return out
+	}
+	good := sign("good", "ca", "grizzly.example.io", "-1d:+365d", "-h")
+	for name, tc := range map[string]struct {
+		sshdT, want string
+		ok          bool
+	}{
+		"good":          {sshdT(good), "signed by keys/hostca/ca, valid until", true},
+		"none":          {sshdT(), "sshd offers no host certificate", false},
+		"other CA":      {sshdT(sign("other", "other", "grizzly.example.io", "-1d:+365d", "-h")), "no CA in keys/hostca", false},
+		"principal":     {sshdT(sign("principal", "ca", "grizzly", "-1d:+365d", "-h")), "it names grizzly, not grizzly.example.io", false},
+		"user cert":     {sshdT(sign("user", "ca", "grizzly.example.io", "-1d:+365d")), "a user certificate", false},
+		"ends soon":     {sshdT(sign("soon", "ca", "grizzly.example.io", "-1d:"+soon, "-h")), "in less than 30 days", false},
+		"expired":       {sshdT(sign("expired", "ca", "grizzly.example.io", "-10d:-1d", "-h")), "not valid now", false},
+		"missing file":  {sshdT(p("nothing-cert.pub")), "no certificate of the Ed25519 host key", false},
+		"second, valid": {sshdT(p("nothing-cert.pub"), good), "valid until", true},
+	} {
+		f := HostCertFinding(tc.sshdT, "grizzly.example.io", cas, now, os.ReadFile)
+		if f.OK != tc.ok || f.Name != "host certificate" || !strings.Contains(f.Detail, tc.want) {
+			t.Errorf("%s: %+v, want %v %q", name, f, tc.ok, tc.want)
+		}
+	}
+}
 
 func TestSSHDViolations(t *testing.T) {
 	out := "port 22\npermitrootlogin without-password\npasswordauthentication yes\nkbdinteractiveauthentication no\npermitemptypasswords no\npubkeyauthentication yes\n"

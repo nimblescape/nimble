@@ -31,9 +31,11 @@ func NewCmdKey() *cobra.Command {
 			for its post-quantum key next to it, keys/yubikey/<name>.pub for a backup in a safe.
 			A host trusts its domain's daily keys, their post-quantum keys and every backup;
 			after a change, nimble update all adds new keys there and revokes removed ones.
+			keys/hostca/<name>.pub holds the line of an SSH host CA, which vouches for hosts
+			by their certificates (nimble key hostca).
 		`),
 	}
-	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove(), newPQCheck())
+	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove(), newPQCheck(), newHostCA(), newAccess())
 	return cmd
 }
 

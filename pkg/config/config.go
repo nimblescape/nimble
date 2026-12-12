@@ -180,6 +180,9 @@ type Host struct {
 	// Reach: the hosts (in hosts/, or "all") this host gets ssh entries for, in its own
 	// ssh config. They log in with the workstation's key through the forwarded agent.
 	Reach []string `yaml:"reach,omitempty"`
+	// FQDN: the host's full name, which its SSH host certificate names as a principal. When
+	// a CA in keys/hostca vouches for it, ssh checks the host by that certificate only.
+	FQDN string `yaml:"fqdn,omitempty"`
 }
 
 // HardenLevel is the host's hardening: "full" or "sudo".
@@ -268,6 +271,10 @@ func SetHost(name, key, value string) error {
 	}
 	switch key {
 	case "address", "user", "domain", "mode", "shell", "jump":
+	case "fqdn":
+		if value != "" && !FQDNRe.MatchString(value) {
+			return fmt.Errorf("fqdn %q: a full host name in lowercase, such as host.example.com", value)
+		}
 	case "reach":
 		return EditYAML(hostPath(name), func(doc *yaml.Node) error { return setList(doc, "reach", splitList(value)) })
 	case "template": // a copy: the template's tools and shell replace the host's
@@ -280,7 +287,7 @@ func SetHost(name, key, value string) error {
 	case "tools":
 		return EditYAML(hostPath(name), func(doc *yaml.Node) error { return setList(doc, "tools", splitList(value)) })
 	default:
-		return fmt.Errorf("unknown host setting %q (address, user, domain, mode, template, tools, shell, jump, reach)", key)
+		return fmt.Errorf("unknown host setting %q (address, user, domain, mode, template, tools, shell, jump, reach, fqdn)", key)
 	}
 	return EditYAML(hostPath(name), func(doc *yaml.Node) error { return setScalar(doc, key, value) })
 }
@@ -482,6 +489,9 @@ func Validate(tools []string) []error {
 		if h.Shell != "" && h.Shell != "zsh" && h.Shell != "bash" {
 			bad("%s: shell %q (zsh or bash)", f, h.Shell)
 		}
+		if h.FQDN != "" && !FQDNRe.MatchString(h.FQDN) {
+			bad("%s: fqdn %q (a full host name in lowercase, such as host.example.com)", f, h.FQDN)
+		}
 		for _, tool := range h.Tools {
 			if !known[tool] {
 				bad("%s: unknown tool %q", f, tool)
@@ -570,6 +580,8 @@ var (
 	plain   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 	labelRe = regexp.MustCompile(`^[A-Za-z0-9_.]+$`)
 	version = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	// FQDNRe is a full host name: at least two labels, lowercase.
+	FQDNRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
 
 // ValidLabel checks the label of a domain's daily key. It ends the key's file name

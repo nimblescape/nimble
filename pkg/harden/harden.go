@@ -84,7 +84,7 @@ func Run(userName, as string) error {
 		if err := sudoKeys(userName, OfTypes(trusted, Ed25519)); err != nil {
 			return err
 		}
-		return report(AuditLevel(userName, nil, level))
+		return report(AuditLevel(userName, nil, level, ""))
 	}
 	login, err := loginKeys(append(trusted, postQuantum(d)...))
 	if err != nil {
@@ -112,7 +112,7 @@ func Run(userName, as string) error {
 	if err := rootKeys(); err != nil { // 6. root's authorized_keys, unused from here on
 		return err
 	}
-	return report(Audit(userName, allowed)) // 7. check the effective config, whatever wrote it
+	return report(AuditLevel(userName, allowed, "full", h.FQDN)) // 7. check the effective config, whatever wrote it
 }
 
 // postQuantum returns the authorized_keys lines of the domain's post-quantum keys
@@ -194,11 +194,11 @@ func Check(userName, as string) error {
 	if u, err := user.Lookup(userName); err == nil {
 		os.Setenv("NIMBLE_HOME", filepath.Join(u.HomeDir, ".nimble")) // the admin's config: its host file
 	}
-	level, allowed := "full", []string(nil)
+	level, allowed, fqdn := "full", []string(nil), ""
 	if h, _, err := thisHost(as); err == nil {
-		level, allowed = h.HardenLevel(), h.SudoAllowed
+		level, allowed, fqdn = h.HardenLevel(), h.SudoAllowed, h.FQDN
 	}
-	return report(AuditLevel(userName, allowed, level))
+	return report(AuditLevel(userName, allowed, level, fqdn))
 }
 
 // Ready reports whether this machine can be hardened: it has a host file and its domain

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nimblescape/nimble/pkg/config"
+	"github.com/nimblescape/nimble/pkg/keys"
 )
 
 // swan and grizzly share a VLAN; grizzly is reached only through swan. edge is behind
@@ -33,7 +34,7 @@ func find(hs []config.Host, name string) config.Host {
 func TestHostSSHConfig(t *testing.T) {
 	hs := lab()
 	// swan: grizzly is reached through swan itself, so directly; no keys, the agent goes on
-	got := HostSSHConfig(find(hs, "swan"), hs)
+	got := HostSSHConfig(find(hs, "swan"), hs, nil)
 	want := "Host grizzly\n  HostName 10.0.20.5\n  User debian\n  ForwardAgent yes\n\n"
 	if got != want {
 		t.Errorf("swan:\n%s\nwant:\n%s", got, want)
@@ -41,7 +42,7 @@ func TestHostSSHConfig(t *testing.T) {
 
 	// all: every host but itself and the workstation; a host on the way gets its ProxyJump
 	edge := config.Host{Name: "edge2", Address: "e", Reach: []string{"all"}}
-	got = HostSSHConfig(edge, append(hs, edge))
+	got = HostSSHConfig(edge, append(hs, edge), nil)
 	for _, w := range []string{"Host edge\n", "Host grizzly\n  HostName 10.0.20.5\n  User debian\n  ProxyJump swan\n", "Host swan\n",
 		"Host vm\n  HostName vm.example.com\n  User hannes\n\n"} {
 		if !strings.Contains(got, w) {
@@ -54,7 +55,7 @@ func TestHostSSHConfig(t *testing.T) {
 
 	// reaching edge pulls in the hosts on its way: grizzly (through swan) and swan
 	build := config.Host{Name: "build", Address: "b", Reach: []string{"edge"}}
-	got = HostSSHConfig(build, append(hs, build))
+	got = HostSSHConfig(build, append(hs, build), nil)
 	if !strings.Contains(got, "Host edge\n  HostName 10.0.30.2\n  User debian\n  ProxyJump grizzly\n") ||
 		!strings.Contains(got, "Host grizzly\n") || !strings.Contains(got, "Host swan\n") || strings.Contains(got, "Host vm") {
 		t.Errorf("reach edge:\n%s", got)
@@ -63,12 +64,12 @@ func TestHostSSHConfig(t *testing.T) {
 	// grizzly reaching edge: edge is behind grizzly itself, so directly
 	g := find(hs, "grizzly")
 	g.Reach = []string{"edge"}
-	if got := HostSSHConfig(g, hs); got != "Host edge\n  HostName 10.0.30.2\n  User debian\n  ForwardAgent yes\n\n" {
+	if got := HostSSHConfig(g, hs, nil); got != "Host edge\n  HostName 10.0.30.2\n  User debian\n  ForwardAgent yes\n\n" {
 		t.Errorf("grizzly:\n%s", got)
 	}
 
 	// no reach: nothing
-	if got := HostSSHConfig(find(hs, "edge"), hs); got != "" {
+	if got := HostSSHConfig(find(hs, "edge"), hs, nil); got != "" {
 		t.Errorf("no reach: %q", got)
 	}
 }
@@ -88,7 +89,7 @@ func TestWorkstationSSHConfigJump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := SSHConfig(c, func(label string) []string { return []string{"/k/id_" + label} })
+	got := SSHConfig(c, func(label string) []string { return []string{"/k/id_" + label} }, nil, "")
 	want := "Host grizzly\n  HostName 10.0.20.5\n  User debian\n  ProxyJump swan\n  IdentityFile /k/id_ssh\n  ForwardAgent yes\n  AddKeysToAgent yes\n\n" +
 		"Host swan\n  HostName swan.example.com\n  User debian\n  IdentityFile /k/id_ssh\n  ForwardAgent yes\n  AddKeysToAgent yes\n\n"
 	if got != want {
@@ -98,9 +99,48 @@ func TestWorkstationSSHConfigJump(t *testing.T) {
 	// several keys: in the order given, the post-quantum key first, the old key of a handover last
 	got = SSHConfig(c, func(label string) []string {
 		return []string{"/k/pq_" + label, "/k/id_" + label, "/k/id_" + label + ".old"}
-	})
+	}, nil, "")
 	if !strings.Contains(got, "Host swan\n  HostName swan.example.com\n  User debian\n  IdentityFile /k/pq_ssh\n  IdentityFile /k/id_ssh\n  IdentityFile /k/id_ssh.old\n") {
 		t.Errorf("several keys:\n%s", got)
+	}
+}
+
+// A host with an fqdn that a CA vouches for is checked by its certificate alone, on the
+// workstation and on a host that reaches it; a host without one, or outside the CA's
+// patterns, keeps its known_hosts.
+func TestCertEntries(t *testing.T) {
+	ca, err := keys.ParseHostCA("@cert-authority *.example.io,!test.example.io ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := lab()
+	hs[1].FQDN = "grizzly.example.io" // grizzly
+	swan := find(hs, "swan")
+	swan.FQDN = "test.example.io" // excluded by the CA
+	got := HostSSHConfig(swan, hs, []keys.HostCA{ca})
+	want := "Host grizzly\n  HostName 10.0.20.5\n  User debian\n" +
+		"  HostKeyAlias grizzly.example.io\n  UserKnownHostsFile ~/.nimble/cache/known_hosts\n  StrictHostKeyChecking yes\n  ForwardAgent yes\n\n"
+	if got != want {
+		t.Errorf("swan:\n%s\nwant:\n%s", got, want)
+	}
+	if got := HostSSHConfig(swan, hs, nil); strings.Contains(got, "HostKeyAlias") {
+		t.Errorf("no CA:\n%s", got)
+	}
+
+	dir := t.TempDir()
+	t.Setenv("NIMBLE_HOME", dir)
+	os.MkdirAll(filepath.Join(dir, "hosts"), 0o755)
+	os.WriteFile(filepath.Join(dir, "nimble.yaml"), []byte("format: 2\ndomains:\n  home:\n    label: ssh\nlinks: []\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "hosts", "grizzly.yaml"), []byte("address: 10.0.20.5\njump: swan\nfqdn: grizzly.example.io\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "hosts", "swan.yaml"), []byte("address: swan.example.com\nfqdn: test.example.io\n"), 0o644)
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = SSHConfig(c, func(string) []string { return nil }, []keys.HostCA{ca}, "/w/known_hosts")
+	if !strings.Contains(got, "Host grizzly\n  HostName 10.0.20.5\n  User debian\n  ProxyJump swan\n  HostKeyAlias grizzly.example.io\n  UserKnownHostsFile /w/known_hosts\n  StrictHostKeyChecking yes\n") ||
+		strings.Count(got, "HostKeyAlias") != 1 {
+		t.Errorf("workstation:\n%s", got)
 	}
 }
 
