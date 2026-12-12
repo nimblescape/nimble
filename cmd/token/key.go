@@ -132,6 +132,9 @@ func enclaveKey() error {
 			return nil
 		}
 	}
+	if msg, old := oldKeyHere(have); old {
+		return errors.New(msg)
+	}
 	path := filepath.Join(seal.KeysDir(), "enclave", machine+".yaml")
 	if nimble.Exists(path) {
 		return fmt.Errorf("keys/seal/%s.yaml is another Mac's key or a lost one — nimble token key remove %s first", name, name)
@@ -159,6 +162,17 @@ func enclaveKey() error {
 		nimble.Step("seal the tokens for this Mac too: nimble token reseal (where a key opens them)")
 	}
 	return nil
+}
+
+// oldKeyHere finds a registered sealing key whose file on this Mac an older nimble made: the
+// helper can't use it, and it is no other Mac's key. It returns what to do about it.
+func oldKeyHere(registered []seal.Recipient) (string, bool) {
+	for _, r := range registered {
+		if seal.OldEnclaveKey(r) {
+			return "keys/seal/" + r.Name + ".yaml is this Mac's sealing key, made by an older nimble that the enclave helper can't use any more — nimble token key remove " + r.Name + ", then nimble token key enclave", true
+		}
+	}
+	return "", false
 }
 
 // yubikeyKey registers the plugged-in YubiKey as the sealing key yubikey/<name>.
@@ -277,7 +291,8 @@ func newKeyRemove() *cobra.Command {
 			if !ok || !keyNameRe.MatchString(kind) || !keyNameRe.MatchString(base) || !nimble.Exists(path) {
 				return errors.New("no sealing key " + name + " (nimble token key list)")
 			}
-			if rs, err := seal.Recipients(); err == nil && len(rs) == 1 {
+			rs, err := seal.Recipients()
+			if err == nil && len(rs) == 1 {
 				nimble.Warn("this is the last sealing key: no new token can be sealed until another one is registered")
 			}
 			if err := os.Remove(path); err != nil {
@@ -286,6 +301,16 @@ func newKeyRemove() *cobra.Command {
 			nimble.Say("removed keys/seal/" + name + ".yaml")
 			if err := nimble.Record("keys: remove seal/"+name, "keys"); err != nil {
 				return err
+			}
+			for _, r := range rs { // this Mac's file of a key an older nimble made: it opens nothing
+				if r.Name != name {
+					continue
+				}
+				if old, err := seal.RemoveOldEnclaveKey(r); err != nil {
+					nimble.Warn("the old key file stays: " + err.Error())
+				} else if old != "" {
+					nimble.Say("removed the old key file " + nimble.Tilde(old))
+				}
 			}
 			nimble.Step("tokens stay sealed for it until nimble token reseal seals them for the remaining keys")
 			return nil

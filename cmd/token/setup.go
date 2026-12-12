@@ -85,6 +85,12 @@ func Setup(auto bool) error {
 // sealHere makes this Mac's sealing key, if it has none, and seals gh's login.
 func sealHere(auto bool) error {
 	if !thisMacSeals() {
+		if rs, _ := seal.Recipients(); len(rs) > 0 {
+			if msg, old := oldKeyHere(rs); old { // not a new key next to it: the old one goes first
+				nimble.Warn(msg)
+				return nil
+			}
+		}
 		if auto && declined(askSealingKey) {
 			return nil
 		}
