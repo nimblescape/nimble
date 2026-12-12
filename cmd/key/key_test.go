@@ -56,44 +56,62 @@ func TestKeySubcommands(t *testing.T) {
 	}
 }
 
-// A Mac's name removes its daily key and its post-quantum key; pq/<name> only the latter.
-// The last key a domain trusts stays; a post-quantum key never counts as one.
+// A Mac's name removes its daily key and its post-quantum keys; pq/<name> and
+// mldsa44-ed25519/<name> only their own key. The same for a YubiKey. The last key a domain
+// trusts stays; a post-quantum key never counts as one.
 func TestRemoveTargets(t *testing.T) {
 	repo := []keys.Public{
 		{Kind: "enclave", Name: "mac-ssh", Label: "ssh"},
 		{Kind: keys.KindPQ, Name: "mac-ssh", Label: "ssh"},
+		{Kind: keys.KindMLDSA44, Name: "mac-ssh", Label: "ssh"},
 		{Kind: "yubikey", Name: "safe"},
 		{Kind: keys.KindYubiKeyPQ, Name: "safe"},
+		{Kind: keys.KindYubiKeyMLDSA44, Name: "safe"},
 	}
-	names := func(ks []keys.Public) (out []string) {
+	names := func(ks []keys.Public) string {
+		var out []string
 		for _, k := range ks {
 			out = append(out, k.Kind+"/"+k.Name)
 		}
-		return out
+		return strings.Join(out, " ")
 	}
-	if got := names(removeTargets(repo, "mac-ssh")); len(got) != 2 || got[0] != "enclave/mac-ssh" || got[1] != "pq/mac-ssh" {
-		t.Errorf("mac-ssh: %v", got)
+	for _, c := range []struct{ name, want string }{
+		{"mac-ssh", "enclave/mac-ssh pq/mac-ssh mldsa44-ed25519/mac-ssh"},
+		{"pq/mac-ssh", "pq/mac-ssh"},
+		{"mldsa44-ed25519/mac-ssh", "mldsa44-ed25519/mac-ssh"},
+		{"safe", "yubikey/safe yubikey-pq/safe yubikey-mldsa44-ed25519/safe"},
+		{"yubikey-pq/safe", "yubikey-pq/safe"},
+		{"yubikey-mldsa44-ed25519/safe", "yubikey-mldsa44-ed25519/safe"},
+		{"other", ""},
+	} {
+		if got := names(removeTargets(repo, c.name)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
-	if got := names(removeTargets(repo, "pq/mac-ssh")); len(got) != 1 || got[0] != "pq/mac-ssh" {
-		t.Errorf("pq/mac-ssh: %v", got)
+	for _, k := range repo {
+		if q := qualified(k.Kind); q != (k.Kind != "enclave" && k.Kind != "yubikey") {
+			t.Errorf("qualified(%s) = %v", k.Kind, q)
+		}
 	}
-	if got := names(removeTargets(repo, "safe")); len(got) != 2 || got[0] != "yubikey/safe" || got[1] != "yubikey-pq/safe" {
-		t.Errorf("safe: %v, want the YubiKey's Ed25519 and post-quantum keys", got)
+	if r := yubikeyRecord(repo[4]); !strings.HasSuffix(r, "/keys/yubikey-pq/safe.yubikey") {
+		t.Errorf("record of yubikey-pq/safe: %s", r)
 	}
-	if got := names(removeTargets(repo, "yubikey-pq/safe")); len(got) != 1 || got[0] != "yubikey-pq/safe" {
-		t.Errorf("yubikey-pq/safe: %v", got)
+	if r := yubikeyRecord(repo[5]); !strings.HasSuffix(r, "/keys/yubikey-mldsa44-ed25519/safe.yubikey") {
+		t.Errorf("record of yubikey-mldsa44-ed25519/safe: %s", r)
 	}
-	if len(removeTargets(repo, "other")) != 0 {
-		t.Error("other")
+	if r := yubikeyRecord(repo[3]) + yubikeyRecord(repo[2]); r != "" {
+		t.Errorf("records of yubikey/safe and mldsa44-ed25519/mac-ssh: %q", r)
 	}
-	trusted := []keys.Public{repo[0], repo[2]}
+	trusted := []keys.Public{repo[0], repo[3]}
 	if lastKey(trusted, removeTargets(repo, "mac-ssh")) || lastKey(trusted, removeTargets(repo, "pq/mac-ssh")) {
 		t.Error("the backup is still trusted")
 	}
 	if !lastKey([]keys.Public{repo[0]}, removeTargets(repo, "mac-ssh")) {
 		t.Error("the last daily key went")
 	}
-	if lastKey([]keys.Public{repo[0]}, removeTargets(repo, "pq/mac-ssh")) {
-		t.Error("removing the post-quantum key leaves the daily key")
+	for _, n := range []string{"pq/mac-ssh", "mldsa44-ed25519/mac-ssh"} {
+		if lastKey([]keys.Public{repo[0]}, removeTargets(repo, n)) {
+			t.Errorf("removing %s leaves the daily key", n)
+		}
 	}
 }
