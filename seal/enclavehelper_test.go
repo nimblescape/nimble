@@ -3,6 +3,7 @@ package seal
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -41,6 +42,8 @@ func fakeHelper(mode string) {
 		SealerKemKey            []byte
 		MLDSAPublic, P384Public []byte
 		Message, Context        *[]byte // nil when missing or null, as the helper reads them
+		SealedEd25519           []byte
+		Ed25519Public           []byte
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		fail("malformed request")
@@ -85,6 +88,21 @@ func fakeHelper(mode string) {
 		r.FillBytes(rs[:48])
 		s.FillBytes(rs[48:])
 		answer(map[string][]byte{"mldsaSignature": pqSig, "p384Signature": rs}, 0)
+	case "create-ed25519":
+		public, key, _ := ed25519.GenerateKey(rand.Reader)
+		sealed := append(key.Seed(), make([]byte, sealedEd25519Size-ed25519.SeedSize)...)
+		answer(map[string][]byte{"sealerKey": []byte("fake"), "sealerKemKey": []byte("fake"),
+			"sealedEd25519": sealed, "ed25519Public": public}, 0)
+	case "unseal-ed25519":
+		if req.Reason == "" || len(req.SealerKemKey) == 0 {
+			fail("malformed unseal-ed25519 request")
+		}
+		seed := req.SealedEd25519[:ed25519.SeedSize]
+		if mode == "wrong-ed25519" {
+			_, other, _ := ed25519.GenerateKey(rand.Reader)
+			seed = other.Seed()
+		}
+		answer(map[string][]byte{"ed25519Key": seed}, 0)
 	default:
 		fail("unknown request " + req.Op)
 	}
@@ -205,6 +223,37 @@ func TestHelperOldKey(t *testing.T) {
 	}
 	if _, _, err := h.SignUnseal(old, []byte("data"), nil, "reason"); !errors.Is(err, ErrOldHelperKey) {
 		t.Fatalf("SignUnseal with an old key: %v", err)
+	}
+}
+
+// The daily key: the helper opens the sealed Ed25519 key, Go signs, and the signature
+// verifies with the public key in the ssh blob.
+func TestHelperEd25519(t *testing.T) {
+	h := fakeHelperFor(t, "ok")
+	k, err := h.CreateEd25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("userauth request")
+	sig, err := h.SignEd25519(k, data, "log in to swan as debian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(k.Ed25519Public, data, sig) {
+		t.Fatal("the signature does not verify")
+	}
+	if want := append([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"), k.Ed25519Public...); !bytes.Equal(k.Blob(), want) {
+		t.Errorf("blob %x", k.Blob())
+	}
+	if _, err := fakeHelperFor(t, "wrong-ed25519").SignEd25519(k, data, "reason"); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Errorf("a wrong key: %v", err)
+	}
+	if _, err := h.SignEd25519(k, data, ""); err == nil || !strings.Contains(err.Error(), "malformed unseal-ed25519 request") {
+		t.Errorf("an empty reason: %v", err)
+	}
+	k.SealedEd25519 = k.SealedEd25519[:100]
+	if _, err := h.SignEd25519(k, data, "reason"); err == nil {
+		t.Error("a key of the wrong form went to the helper")
 	}
 }
 

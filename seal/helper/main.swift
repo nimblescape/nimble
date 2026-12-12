@@ -1,9 +1,11 @@
 // nimble-enclave is the Secure Enclave helper of nimble (Go package seal, enclavehelper.go).
-// It makes and uses two kinds of post-quantum keys:
+// It makes and uses three kinds of keys:
 //
 //   - the ssh keys of type ssh-mldsa87-p384: the ML-DSA-87 key is in the Secure Enclave;
 //   - the sealing keys of nimble token (ML-KEM-1024 + P-384): the ML-KEM-1024 key is in the
-//     Secure Enclave.
+//     Secure Enclave;
+//   - the daily ssh keys of type ssh-ed25519: the Ed25519 key is sealed in the Secure Enclave
+//     in the same way as the P-384 keys.
 //
 // The P-384 key of both is sealed in the Secure Enclave with ML-KEM-1024 + ECC: it opens only
 // with two sealer keys of the Secure Enclave, an ML-KEM-1024 key and a P-256 key (the only
@@ -41,6 +43,14 @@
 //        Touch ID asks once, with reason as its text. kemShared is the ML-KEM-1024 shared
 //        secret of ciphertext (32 bytes). p384Shared is the P-384 key agreement with the
 //        uncompressed point peer: its x coordinate (48 bytes).
+//   {"op":"create-ed25519"}
+//     -> {"sealerKey", "sealerKemKey", "sealedEd25519", "ed25519Public"}
+//        No Touch ID. The keys are new. sealedEd25519 is the 32-byte seed of the Ed25519 key,
+//        sealed as a P-384 key is, with the kind "nimble-enclave ssh-ed25519 v1".
+//   {"op":"unseal-ed25519", "reason", the four fields of create-ed25519}
+//     -> {"ed25519Key"}
+//        Touch ID asks once, with reason as its text. ed25519Key is the opened 32-byte seed,
+//        checked against ed25519Public: the caller signs with it and clears it.
 //
 // The seal of the P-384 key is hybrid, ML-KEM-1024 + ECC. An encapsulation to the ML-KEM-1024
 // sealer key gives one shared secret. An ephemeral P-256 key agrees a second one with the
@@ -76,10 +86,13 @@ struct Request: Decodable {
     var kemPublic: Data?
     var ciphertext: Data?
     var peer: Data?
+    var sealedEd25519: Data?
+    var ed25519Public: Data?
 }
 
 let sshKind = "nimble-enclave ssh-mldsa87-p384 v1"
 let sealKind = "nimble-enclave seal mlkem1024-p384 v1"
+let ed25519Kind = "nimble-enclave ssh-ed25519 v1"
 
 let kemCiphertextSize = 1568 // an ML-KEM-1024 ciphertext
 let pointSize = 65 // an uncompressed P-256 point
@@ -296,6 +309,37 @@ func decapsulate(_ request: Request) async throws -> [String: Data] {
     ]
 }
 
+func createEd25519() throws -> [String: Data] {
+    let control = try accessControl()
+    let sealer = try newSealer(control)
+    let key = Curve25519.Signing.PrivateKey()
+    let publicKey = key.publicKey.rawRepresentation
+    return [
+        "sealerKey": sealer.ec.dataRepresentation,
+        "sealerKemKey": sealer.kem.dataRepresentation,
+        "sealedEd25519": try seal(key.rawRepresentation, for: sealer, sealData(ed25519Kind, publicKey, Data())),
+        "ed25519Public": publicKey,
+    ]
+}
+
+func unsealEd25519(_ request: Request) async throws -> [String: Data] {
+    guard let reason = request.reason, !reason.isEmpty,
+        let sealerKey = request.sealerKey, let sealerKemKey = request.sealerKemKey,
+        let sealed = request.sealedEd25519, let publicKey = request.ed25519Public
+    else {
+        throw Failure(message: "malformed unseal-ed25519 request")
+    }
+    let auth = try await authenticate(reason)
+    let sealer = try openSealer(kem: sealerKemKey, ec: sealerKey, auth)
+    var seed = try unseal(sealed, with: sealer, sealData(ed25519Kind, publicKey, Data()))
+    defer { seed.resetBytes(in: 0..<seed.count) }
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+    guard key.publicKey.rawRepresentation == publicKey else {
+        throw Failure(message: "the sealed Ed25519 key does not match the public key")
+    }
+    return ["ed25519Key": Data(seed)]
+}
+
 let input = FileHandle.standardInput.readDataToEndOfFile()
 do {
     let request = try JSONDecoder().decode(Request.self, from: input)
@@ -311,6 +355,10 @@ do {
         answer = try createSeal()
     case "decapsulate":
         answer = try await decapsulate(request)
+    case "create-ed25519":
+        answer = try createEd25519()
+    case "unseal-ed25519":
+        answer = try await unsealEd25519(request)
     default:
         throw Failure(message: "unknown request \(request.op)")
     }
