@@ -4,7 +4,7 @@ github.com/MakeNowJust/heredoc
 # github.com/inconshreveable/mousetrap v1.1.0
 ## explicit; go 1.18
 github.com/inconshreveable/mousetrap
-# github.com/nimblescape/prompt v0.0.0-20261212174249-8c1394c37c6b
+# github.com/nimblescape/prompt v0.1.0
 ## explicit; go 1.26.0
 github.com/nimblescape/prompt
 # github.com/spf13/cobra v1.10.2
