@@ -101,7 +101,8 @@ func nodeUpdate(p *config.Pins) error {
 // nodePackages come with node, in the pinned Node: npm and @nimblescape/typescript (the ts
 // command) at their newest release, and the TypeScript ts goes with, installed globally by
 // ts itself (ts install --global without a terminal: the TypeScript of VS Code). latest
-// (nimble update) moves them on; otherwise only what's missing is installed.
+// (nimble update) moves them on; otherwise only what's missing is installed. Each one runs
+// only when it moves.
 func nodePackages(p *config.Pins, latest bool) error {
 	bin := nodeBin(p)
 	tsMoved := false
@@ -130,13 +131,76 @@ func nodePackages(p *config.Pins, latest bool) error {
 	if tsInstalledFor[bin] || (!tsMoved && !latest && nimble.Exists(filepath.Join(bin, "tsc"))) {
 		return nil // done in this run already (install, then update), or installed and ts didn't move
 	}
-	// no terminal for ts (stdin and stdout aren't one): it takes VS Code's TypeScript, it doesn't ask
-	err := nimble.Wait("TypeScript for ts (ts install --global)", nimble.Cmd{Name: filepath.Join(bin, "ts"), Env: npmEnv(p),
-		Args: []string{"install", "--global"}, Quiet: true, Stdin: strings.NewReader("")}.Do)
+	err := tsInstall(bin, npmEnv(p))
 	if err == nil {
 		tsInstalledFor[bin] = true
 	}
 	return err
+}
+
+// tsInstall moves the global TypeScript to the one ts goes with, as the other tools move: ts
+// says first what it would do (ts install --global --dry-run), and nothing runs or shows while
+// TypeScript stays. A ts that can't say (older than 0.3.6) installs as before. No terminal for
+// ts (stdin and stdout aren't one): it takes VS Code's TypeScript, it doesn't ask.
+func tsInstall(bin string, env []string) error {
+	ts := filepath.Join(bin, "ts")
+	msg := "TypeScript for ts (ts install --global)"
+	if plan, ok := tsDryRun(ts, env); ok {
+		if !plan.install {
+			return nil
+		}
+		msg = "TypeScript → " + plan.version + " (was: " + orNone(plan.installed) + ")"
+	}
+	return nimble.Wait(msg, nimble.Cmd{Name: ts, Env: env,
+		Args: []string{"install", "--global"}, Quiet: true, Stdin: strings.NewReader("")}.Do)
+}
+
+// tsPlan is what ts install --global would do: install (or keep) version; installed is the
+// global TypeScript now ("" for none).
+type tsPlan struct {
+	install            bool
+	version, installed string
+}
+
+// tsDryRun asks ts install --global --dry-run. ok is false when ts gives no plan: an older ts
+// (exit 2, unknown option), an error, or an answer nimble doesn't know.
+func tsDryRun(ts string, env []string) (plan tsPlan, ok bool) {
+	cmd := exec.Command(ts, "install", "--global", "--dry-run")
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdin = strings.NewReader("")
+	out, err := cmd.Output() // stderr stays out: an older ts names the unknown option there
+	code := 0
+	if ee, isExit := err.(*exec.ExitError); isExit {
+		code = ee.ExitCode()
+	} else if err != nil {
+		return tsPlan{}, false
+	}
+	return parseTSDryRun(string(out), code)
+}
+
+var tsVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`)
+
+// parseTSDryRun reads the line of ts install --global --dry-run: "<state> <version> <installed>
+// (<reason>)", state current with exit 0 or install with exit 100, installed a version or none.
+// The reason is for people and stays unread.
+func parseTSDryRun(out string, code int) (tsPlan, bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	f := strings.Fields(line)
+	if len(f) < 3 || !tsVersion.MatchString(f[1]) || (f[2] != "none" && !tsVersion.MatchString(f[2])) {
+		return tsPlan{}, false
+	}
+	plan := tsPlan{version: f[1], installed: f[2]}
+	if plan.installed == "none" {
+		plan.installed = ""
+	}
+	switch {
+	case f[0] == "current" && code == 0:
+		return plan, true
+	case f[0] == "install" && code == 100:
+		plan.install = true
+		return plan, true
+	}
+	return tsPlan{}, false
 }
 
 // tsInstalledFor remembers, per Node, that ts install --global ran in this run: apply installs
