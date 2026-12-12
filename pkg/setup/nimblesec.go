@@ -15,10 +15,10 @@ import (
 
 // --- nimblesec ---------------------------------------------------------------------------
 // nimblesec manages nimbleSEC's development farm. It comes from the private repository
-// nimblescape/nimbleSEC, which has no releases, and its module (devops) takes modules of the
+// nimblescape/nimblesec, which has no releases, and its module (devops) takes modules of the
 // repository from local folders, which go install refuses. So nimble builds it the way the
 // repository's task build:nimblesec does — go -C devops build — from a shallow clone in
-// ~/.nimble/cache/src/nimbleSEC, with the pinned Go, into ~/.local/bin/nimblesec. Cloning
+// ~/.nimble/cache/src/nimblesec, with the pinned Go, into ~/.local/bin/nimblesec. Cloning
 // needs access to the repository: gh's login (gh auth login), else git's own credentials.
 //
 // Every command of nimblesec but farm create reads a farm configuration, a repository of its
@@ -30,9 +30,9 @@ import (
 // After each build, nimble writes the shell completion of nimblesec where zsh and bash find
 // it with no line in the config repo (see nimblesecCompletion).
 
-const nimblesecRepo = "nimblescape/nimbleSEC"
+const nimblesecRepo = "nimblescape/nimblesec"
 
-func nimblesecSrc() string { return nimble.CacheDir("src", "nimbleSEC") }
+func nimblesecSrc() string { return nimble.CacheDir("src", "nimblesec") }
 
 func nimblesecBin() string { return filepath.Join(localBin(), "nimblesec") }
 
