@@ -139,8 +139,8 @@ func loginKeys(lines []string) ([]string, error) {
 	}
 	types := UserKeyTypes(known)
 	nimble.Step(fmt.Sprintf("authorized_keys: %d key(s) of %s, the highest standard sshd here takes", len(login), strings.Join(types, ", ")))
-	if !slices.Contains(types, "ssh-ed25519") {
-		nimble.Warn("no YubiKey backup has " + seal.CompositeType + " yet: only the Macs log in here, and only with an ssh that knows the type")
+	if !slices.Contains(types, "ssh-ed25519") && !keys.HasYubiKeyPQ() {
+		nimble.Warn("no YubiKey backup has " + seal.CompositeType + " yet: only the Macs log in here, and only with an ssh that knows the type (nimble key yubikey <name> on Linux gives a YubiKey one)")
 	}
 	return login, nil
 }

@@ -62,9 +62,9 @@ const (
 	slot9dTouch = piv.TouchNever
 )
 
-// UsedSlots lists the slots of the YubiKey's PIV application that nimble's key needs (9a
+// usedSlots lists the slots of the YubiKey's PIV application that nimble's key needs (9a
 // and 9d) and that hold a key already, with the key's public point.
-func UsedSlots(c *piv.Card) (map[piv.Slot][]byte, error) {
+func usedSlots(c *piv.Card) (map[piv.Slot][]byte, error) {
 	used := map[piv.Slot][]byte{}
 	for _, s := range []piv.Slot{piv.Authentication, piv.KeyManagement} {
 		m, err := c.Metadata(s)
@@ -205,7 +205,7 @@ func signYubiKeyPQ(c *piv.Card, k YubiKeyPQ, pin, hmac, data []byte) ([]byte, er
 type YubiKeyPIV struct {
 	Serial  uint32
 	Version piv.Version
-	PIV     *piv.Card
+	app     *piv.Card // the PIV application
 	ctx     *pcsc.Context
 	card    *pcsc.Card
 }
@@ -274,13 +274,13 @@ func openReader(ctx *pcsc.Context, name string) (*YubiKeyPIV, error) {
 		card.Close()
 		return nil, err
 	}
-	if y.PIV, err = piv.Select(card); err == nil {
-		if y.Version, err = y.PIV.Version(); err == nil && !y.Version.AtLeast(5, 3) {
+	if y.app, err = piv.Select(card); err == nil {
+		if y.Version, err = y.app.Version(); err == nil && !y.Version.AtLeast(5, 3) {
 			err = fmt.Errorf("the YubiKey has firmware %s: nimble needs 5.3 or later", y.Version)
 		}
 	}
 	if err == nil {
-		y.Serial, err = y.PIV.Serial()
+		y.Serial, err = y.app.Serial()
 	}
 	if err != nil {
 		y.release()
@@ -301,6 +301,47 @@ func (y *YubiKeyPIV) Close() error {
 	return y.ctx.Close()
 }
 
+// UsedSlots names the PIV slots that the post-quantum ssh key needs ("9a", "9d") and that
+// hold a key already: a new key replaces it.
+func (y *YubiKeyPIV) UsedSlots() ([]string, error) {
+	used, err := usedSlots(y.app)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, s := range []piv.Slot{piv.Authentication, piv.KeyManagement} {
+		if _, ok := used[s]; ok {
+			names = append(names, fmt.Sprintf("%02x", byte(s)))
+		}
+	}
+	return names, nil
+}
+
+// Factory reports which secrets of the PIV application still have their factory values:
+// the PIN (123456), the PUK (12345678) and the management key.
+func (y *YubiKeyPIV) Factory() (pin, puk, mgmt bool, err error) {
+	var m [3]piv.Metadata
+	for i, ref := range []piv.Slot{piv.PIN, piv.PUK, piv.ManagementKey} {
+		if m[i], err = y.app.Metadata(ref); err != nil {
+			return false, false, false, err
+		}
+	}
+	return m[0].Default, m[1].Default, m[2].Default, nil
+}
+
+// SetPIN replaces the factory PIN with pin (6 to 8 characters).
+func (y *YubiKeyPIV) SetPIN(pin []byte) error {
+	return y.app.ChangePIN([]byte(piv.DefaultPIN), pin)
+}
+
+// SetPUK replaces the factory PUK with puk (6 to 8 characters).
+func (y *YubiKeyPIV) SetPUK(puk []byte) error {
+	return y.app.ChangePUK([]byte(piv.DefaultPUK), puk)
+}
+
+// VerifyPIN verifies the PIV PIN for this session.
+func (y *YubiKeyPIV) VerifyPIN(pin []byte) error { return y.app.VerifyPIN(pin) }
+
 // CreatePQ makes the post-quantum ssh key on the YubiKey (see createYubiKeyPQ); fido2 makes
 // the FIDO2 credential and returns it with its hmac-secret.
 func (y *YubiKeyPIV) CreatePQ(mgmt, pin []byte, fido2 func() (cred, hmac []byte, err error)) (YubiKeyPQ, error) {
@@ -309,7 +350,7 @@ func (y *YubiKeyPIV) CreatePQ(mgmt, pin []byte, fido2 func() (cred, hmac []byte,
 		return YubiKeyPQ{}, err
 	}
 	defer clear(hmac)
-	return createYubiKeyPQ(y.PIV, y.Serial, mgmt, pin, cred, hmac)
+	return createYubiKeyPQ(y.app, y.Serial, mgmt, pin, cred, hmac)
 }
 
 // SignPQ signs data with the post-quantum ssh key k of this YubiKey (see signYubiKeyPQ);
@@ -323,5 +364,40 @@ func (y *YubiKeyPIV) SignPQ(k YubiKeyPQ, pin []byte, hmac func(cred []byte) ([]b
 		return nil, err
 	}
 	defer clear(secret)
-	return signYubiKeyPQ(y.PIV, k, pin, secret, data)
+	return signYubiKeyPQ(y.app, k, pin, secret, data)
+}
+
+// NewSSHFIDO2 makes the FIDO2 credential of a new post-quantum ssh key on the FIDO2 device
+// (relying party nimble:ssh; PIN, then touch) and gets its hmac-secret (touch again), for
+// YubiKeyPIV.CreatePQ.
+func NewSSHFIDO2(device string) (cred, hmac []byte, err error) {
+	if cred, err = fido2Credential(device, FIDO2SSHRelyingParty, "nimble-ssh"); err != nil {
+		return nil, nil, err
+	}
+	hmac, err = fido2HMACSecret(device, FIDO2SSHRelyingParty, cred, yubikeySSHSalt[:])
+	return cred, hmac, err
+}
+
+// SSHHMACSecret gets the hmac-secret of a post-quantum ssh key's FIDO2 credential from the
+// plugged-in FIDO2 devices (PIN, touch), for YubiKeyPIV.SignPQ.
+func SSHHMACSecret(cred []byte) ([]byte, error) {
+	if !FIDO2Tools() {
+		return nil, errors.New("the YubiKey's FIDO2 part needs the tools of libfido2 (fido2-tools): nimble apply sets them up")
+	}
+	devices, err := FIDO2Devices()
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, dev := range devices {
+		secret, err := fido2HMACSecret(dev, FIDO2SSHRelyingParty, cred, yubikeySSHSalt[:])
+		if err == nil {
+			return secret, nil
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("no FIDO2 device is plugged in")
+	}
+	return nil, errors.Join(errs...)
 }

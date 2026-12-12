@@ -16,7 +16,7 @@ func TestYubiKeyPQ(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if used, err := UsedSlots(c); err != nil || len(used) != 0 {
+	if used, err := usedSlots(c); err != nil || len(used) != 0 {
 		t.Fatalf("used slots of a new YubiKey: %v, %v", used, err)
 	}
 	hmac, cred := random(32), []byte("credential")
@@ -28,7 +28,7 @@ func TestYubiKeyPQ(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if used, err := UsedSlots(c); err != nil || len(used) != 2 || !bytes.Equal(used[piv.Authentication], k.P384Public) || !bytes.Equal(used[piv.KeyManagement], k.SealerPublic) {
+	if used, err := usedSlots(c); err != nil || len(used) != 2 || !bytes.Equal(used[piv.Authentication], k.P384Public) || !bytes.Equal(used[piv.KeyManagement], k.SealerPublic) {
 		t.Fatalf("used slots after the key: %v", err)
 	}
 	if m, _ := c.Metadata(piv.Authentication); m.PIN != piv.PINOnce || m.Touch != piv.TouchAlways {

@@ -38,13 +38,14 @@ func PQPath(label string) string {
 	return filepath.Join(nimble.Home(), ".ssh", "id_mldsa87_p384_"+label)
 }
 
-// PostQuantum returns the post-quantum keys of the domain's label, from every Mac. They are
-// not in Trusted: they authorize only the login, they are never the last key of a domain,
-// and pam_rssh (sudo) doesn't get them.
+// PostQuantum returns the post-quantum keys of the domain's label, from every Mac, and those of
+// the YubiKey backups, which every domain trusts. They are not in Trusted: they authorize
+// only the login, they are never the last key of a domain, and pam_rssh (sudo) doesn't get
+// them.
 func PostQuantum(d config.Domain) []Public {
 	var out []Public
 	for _, k := range Repo() {
-		if k.Kind == KindPQ && k.Label == d.Label && k.Type == seal.CompositeType {
+		if k.Type == seal.CompositeType && (k.Kind == KindPQ && k.Label == d.Label || k.Kind == KindYubiKeyPQ) {
 			out = append(out, k)
 		}
 	}

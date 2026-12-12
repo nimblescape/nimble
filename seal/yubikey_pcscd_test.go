@@ -60,12 +60,33 @@ func TestYubiKeyPQThroughPCSCD(t *testing.T) {
 	if y.Serial != sim.Serial || y.Version.String() != "5.7.2" {
 		t.Fatalf("serial %d, version %s", y.Serial, y.Version)
 	}
+	if pin, puk, mgmt, err := y.Factory(); err != nil || !pin || !puk || !mgmt {
+		t.Fatalf("Factory of a new YubiKey = %v %v %v %v", pin, puk, mgmt, err)
+	}
+	pin := []byte("24681357")
+	if err := y.SetPIN(pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.SetPUK([]byte("13572468")); err != nil {
+		t.Fatal(err)
+	}
+	if pin, puk, mgmt, err := y.Factory(); err != nil || pin || puk || !mgmt {
+		t.Fatalf("Factory after the new PIN and PUK = %v %v %v %v", pin, puk, mgmt, err)
+	}
+	if used, err := y.UsedSlots(); err != nil || len(used) != 0 {
+		t.Fatalf("UsedSlots of a new YubiKey = %v %v", used, err)
+	}
+	if err := y.VerifyPIN(pin); err != nil {
+		t.Fatal(err)
+	}
 	hmac := random(32)
-	pin := []byte("123456")
 	fido2 := func() ([]byte, []byte, error) { return []byte("credential"), append([]byte(nil), hmac...), nil }
 	k, err := y.CreatePQ(DefaultPIVManagementKey(), pin, fido2)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if used, err := y.UsedSlots(); err != nil || strings.Join(used, " ") != "9a 9d" {
+		t.Fatalf("UsedSlots after the key = %v %v", used, err)
 	}
 	if err := y.Close(); err != nil {
 		t.Fatal(err)

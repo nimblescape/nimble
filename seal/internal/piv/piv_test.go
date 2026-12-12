@@ -76,6 +76,49 @@ func TestPIN(t *testing.T) {
 	}
 }
 
+func TestChangePINAndPUK(t *testing.T) {
+	sim := pivsim.New()
+	c := selected(t, sim)
+	for _, ref := range []piv.Slot{piv.PIN, piv.PUK} {
+		if m, err := c.Metadata(ref); err != nil || !m.Default {
+			t.Fatalf("metadata of %02x of a new card: %+v %v, want the default", byte(ref), m, err)
+		}
+	}
+	if err := c.ChangePIN([]byte(piv.DefaultPIN), []byte("12345")); err == nil {
+		t.Fatal("a new PIN of 5 characters was sent")
+	}
+	var wrong *piv.WrongPINError
+	if err := c.ChangePIN([]byte("654321"), []byte("24681357")); !errors.As(err, &wrong) || wrong.Retries != 2 || wrong.PUK {
+		t.Fatalf("a wrong old PIN: %v", err)
+	}
+	if err := c.ChangePIN([]byte(piv.DefaultPIN), []byte("24681357")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.VerifyPIN([]byte(piv.DefaultPIN)); !errors.As(err, &wrong) {
+		t.Fatalf("the old PIN after the change: %v", err)
+	}
+	if err := c.VerifyPIN([]byte("24681357")); err != nil {
+		t.Fatalf("the new PIN: %v", err)
+	}
+	if err := c.ChangePUK([]byte("87654321"), []byte("13572468")); !errors.As(err, &wrong) || wrong.Retries != 2 || !wrong.PUK {
+		t.Fatalf("a wrong old PUK: %v", err)
+	}
+	if err := c.ChangePUK([]byte(piv.DefaultPUK), []byte("13572468")); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []piv.Slot{piv.PIN, piv.PUK} {
+		if m, err := c.Metadata(ref); err != nil || m.Default {
+			t.Fatalf("metadata of %02x after the change: %+v %v", byte(ref), m, err)
+		}
+	}
+	for range 3 {
+		c.ChangePUK([]byte("00000000"), []byte("11111111"))
+	}
+	if err := c.ChangePUK([]byte("13572468"), []byte("11111111")); !errors.Is(err, piv.ErrPUKBlocked) {
+		t.Fatalf("a blocked PUK: %v", err)
+	}
+}
+
 func TestManagementKey(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

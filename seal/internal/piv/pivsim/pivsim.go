@@ -32,6 +32,8 @@ type Card struct {
 	Version  [3]byte
 	Serial   uint32
 	PIN      []byte
+	PUK      []byte
+	PUKTries int
 	Retries  int
 	MgmtAlg  byte   // 0x03 3DES or 0x0a AES-192
 	MgmtKey  []byte // 24 bytes
@@ -49,17 +51,19 @@ type Card struct {
 	pending  []byte
 }
 
-// New returns a card as a new YubiKey with firmware 5.7: PIN 123456, three tries, the
-// default AES-192 management key, no keys.
+// New returns a card as a new YubiKey with firmware 5.7: PIN 123456 and PUK 12345678,
+// three tries each, the default AES-192 management key, no keys.
 func New() *Card {
 	return &Card{
-		Version: [3]byte{5, 7, 2},
-		Serial:  12345678,
-		PIN:     []byte("123456"),
-		Retries: 3,
-		MgmtAlg: 0x0a,
-		MgmtKey: bytes.Repeat([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 3),
-		Keys:    map[byte]*Key{},
+		Version:  [3]byte{5, 7, 2},
+		Serial:   12345678,
+		PIN:      []byte("123456"),
+		PUK:      []byte("12345678"),
+		PUKTries: 3,
+		Retries:  3,
+		MgmtAlg:  0x0a,
+		MgmtKey:  bytes.Repeat([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 3),
+		Keys:     map[byte]*Key{},
 	}
 }
 
@@ -165,6 +169,8 @@ func (c *Card) command(ins, p1, p2 byte, data []byte) ([]byte, uint16) {
 		return binary.BigEndian.AppendUint32(nil, c.Serial), swOK
 	case 0x20:
 		return nil, c.verify(p2, data)
+	case 0x24:
+		return nil, c.change(p2, data)
 	case 0xf7:
 		return c.metadata(p2)
 	case 0x47:
@@ -206,6 +212,32 @@ func (c *Card) verify(p2 byte, data []byte) uint16 {
 	return swOK
 }
 
+// change is CHANGE REFERENCE DATA of the PIN (0x80) or the PUK (0x81): the old and the new
+// value, each padded with FF to 8 bytes. A wrong old value costs a try; the PIN change does
+// not verify the PIN.
+func (c *Card) change(p2 byte, data []byte) uint16 {
+	value, tries := &c.PIN, &c.Retries
+	switch p2 {
+	case 0x80:
+	case 0x81:
+		value, tries = &c.PUK, &c.PUKTries
+	default:
+		return swNotFound
+	}
+	if *tries == 0 {
+		return swBlocked
+	}
+	if len(data) != 16 {
+		return swWrongLength
+	}
+	if !bytes.Equal(bytes.TrimRight(data[:8], "\xff"), *value) {
+		*tries--
+		return 0x63c0 | uint16(*tries)
+	}
+	*value, *tries = bytes.Clone(bytes.TrimRight(data[8:], "\xff")), 3
+	return swOK
+}
+
 func (c *Card) metadata(slot byte) ([]byte, uint16) {
 	if c.Version[0] < 5 || c.Version[0] == 5 && c.Version[1] < 3 {
 		return nil, swUnknownINS
@@ -217,6 +249,12 @@ func (c *Card) metadata(slot byte) ([]byte, uint16) {
 			def = 1
 		}
 		return cat(tlv(0x01, []byte{0xff}), tlv(0x05, []byte{def}), tlv(0x06, []byte{3, byte(c.Retries)})), swOK
+	case 0x81:
+		def := byte(0)
+		if bytes.Equal(c.PUK, []byte("12345678")) {
+			def = 1
+		}
+		return cat(tlv(0x01, []byte{0xff}), tlv(0x05, []byte{def}), tlv(0x06, []byte{3, byte(c.PUKTries)})), swOK
 	case 0x9b:
 		def := byte(0)
 		if bytes.Equal(c.MgmtKey, bytes.Repeat([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 3)) {

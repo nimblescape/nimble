@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
@@ -68,7 +69,12 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 	}
 	// the backup: where sshd takes only ML-DSA-87 + ECDSA P-384, a YubiKey needs a key of it
 	if known, err := sshKnows(); err == nil && slices.Equal(UserKeyTypes(known), SSHDUserKeys[0]) {
-		add(false, "backup", "sshd here takes only "+strings.Join(SSHDUserKeys[0], ", ")+", and no YubiKey backup has the type yet: only the Macs log in")
+		only := "sshd here takes only " + strings.Join(SSHDUserKeys[0], ", ")
+		if keys.HasYubiKeyPQ() {
+			add(true, "backup", only+": a YubiKey backup has a key of it (keys/"+keys.KindYubiKeyPQ+"/)")
+		} else {
+			add(false, "backup", only+", and no YubiKey backup has the type yet: only the Macs log in (nimble key yubikey <name> on Linux gives a YubiKey one)")
+		}
 	}
 
 	// accounts

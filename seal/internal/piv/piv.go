@@ -27,14 +27,22 @@ type Transmitter interface {
 	Transmit(apdu []byte) ([]byte, error)
 }
 
-// Slot is a key slot of the PIV application.
+// Slot is a key slot of the PIV application, or for Metadata the PIN or the PUK.
 type Slot byte
 
-// The slots nimble uses, and the management key's.
+// The slots nimble uses, the management key's, and the references of the PIN and the PUK.
 const (
 	Authentication Slot = 0x9a // signs
 	KeyManagement  Slot = 0x9d // ECDH
-	managementKey  Slot = 0x9b
+	ManagementKey  Slot = 0x9b
+	PIN            Slot = 0x80
+	PUK            Slot = 0x81
+)
+
+// The factory values of the PIN and the PUK of a YubiKey's PIV application.
+const (
+	DefaultPIN = "123456"
+	DefaultPUK = "12345678"
 )
 
 // PINPolicy says when a key needs the PIN.
@@ -87,6 +95,7 @@ const maxParts = 256
 
 const (
 	insVerify       = 0x20
+	insChangeRef    = 0x24
 	insAuthenticate = 0x87
 	insGenerate     = 0x47
 	insSelect       = 0xa4
@@ -119,15 +128,25 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("PIV %s: %s (status %04X)", e.Command, text, e.SW)
 }
 
-// WrongPINError is a PIN that the card refused; Retries is the number of tries left.
-type WrongPINError struct{ Retries int }
+// WrongPINError is a PIN or PUK that the card refused; Retries is the number of tries left.
+type WrongPINError struct {
+	Retries int
+	PUK     bool // the PUK was wrong, not the PIN
+}
 
 func (e *WrongPINError) Error() string {
-	return fmt.Sprintf("wrong PIN: %d tries left before the PIN is blocked", e.Retries)
+	what := "PIN"
+	if e.PUK {
+		what = "PUK"
+	}
+	return fmt.Sprintf("wrong %s: %d tries left before the %s is blocked", what, e.Retries, what)
 }
 
 // ErrPINBlocked is the error for a blocked PIN: only the PUK unblocks it.
 var ErrPINBlocked = errors.New("the PIV PIN of the YubiKey is blocked: unblock it with the PUK (ykman piv access unblock-pin)")
+
+// ErrPUKBlocked is the error for a blocked PUK: the PIN can no longer be unblocked.
+var ErrPUKBlocked = errors.New("the PIV PUK of the YubiKey is blocked")
 
 // Card is the PIV application on a card.
 type Card struct{ t Transmitter }
@@ -239,26 +258,58 @@ func (c *Card) Serial() (uint32, error) {
 
 // VerifyPIN verifies the PIV PIN (6 to 8 characters).
 func (c *Card) VerifyPIN(pin []byte) error {
-	if len(pin) < 6 || len(pin) > 8 {
-		return errors.New("a PIV PIN has 6 to 8 characters")
-	}
-	data := bytes.Repeat([]byte{0xff}, 8)
-	copy(data, pin)
-	defer clear(data)
-	_, sw, err := c.transmit([]byte{0x00, insVerify, 0x00, 0x80}, data)
+	data, err := padPINs(pin)
 	if err != nil {
 		return err
 	}
-	return pinStatus(sw)
+	defer clear(data)
+	_, sw, err := c.transmit([]byte{0x00, insVerify, 0x00, byte(PIN)}, data)
+	if err != nil {
+		return err
+	}
+	return pinStatus("VERIFY", PIN, sw)
+}
+
+// ChangePIN changes the PIV PIN from old to new. Both have 6 to 8 characters, and a wrong
+// old value costs one of its tries.
+func (c *Card) ChangePIN(old, new []byte) error { return c.change(PIN, old, new) }
+
+// ChangePUK changes the PIV PUK from old to new, as ChangePIN does for the PIN.
+func (c *Card) ChangePUK(old, new []byte) error { return c.change(PUK, old, new) }
+
+func (c *Card) change(ref Slot, old, new []byte) error {
+	data, err := padPINs(old, new)
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	_, sw, err := c.transmit([]byte{0x00, insChangeRef, 0x00, byte(ref)}, data)
+	if err != nil {
+		return err
+	}
+	return pinStatus("CHANGE REFERENCE DATA", ref, sw)
+}
+
+// padPINs pads each PIN or PUK with FF to 8 bytes and joins them.
+func padPINs(pins ...[]byte) ([]byte, error) {
+	data := bytes.Repeat([]byte{0xff}, 8*len(pins))
+	for i, p := range pins {
+		if len(p) < 6 || len(p) > 8 {
+			clear(data)
+			return nil, errors.New("a PIV PIN or PUK has 6 to 8 characters")
+		}
+		copy(data[8*i:], p)
+	}
+	return data, nil
 }
 
 // PINVerified reports whether the PIN is verified in this session, and the tries left.
 func (c *Card) PINVerified() (bool, int, error) {
-	_, sw, err := c.transmit([]byte{0x00, insVerify, 0x00, 0x80}, nil)
+	_, sw, err := c.transmit([]byte{0x00, insVerify, 0x00, byte(PIN)}, nil)
 	if err != nil {
 		return false, 0, err
 	}
-	switch err := pinStatus(sw).(type) {
+	switch err := pinStatus("VERIFY", PIN, sw).(type) {
 	case nil:
 		return true, 0, nil
 	case *WrongPINError:
@@ -268,19 +319,24 @@ func (c *Card) PINVerified() (bool, int, error) {
 	}
 }
 
-func pinStatus(sw uint16) error {
+// pinStatus maps the status of a command that checks the PIN or the PUK (ref).
+func pinStatus(command string, ref Slot, sw uint16) error {
+	blocked := ErrPINBlocked
+	if ref == PUK {
+		blocked = ErrPUKBlocked
+	}
 	switch {
 	case sw == 0x9000:
 		return nil
 	case sw == 0x6983:
-		return ErrPINBlocked
+		return blocked
 	case sw&0xfff0 == 0x63c0:
 		if sw&0x0f == 0 {
-			return ErrPINBlocked
+			return blocked
 		}
-		return &WrongPINError{Retries: int(sw & 0x0f)}
+		return &WrongPINError{Retries: int(sw & 0x0f), PUK: ref == PUK}
 	}
-	return &StatusError{Command: "VERIFY", SW: sw}
+	return &StatusError{Command: command, SW: sw}
 }
 
 // Metadata is what the card tells about a slot (Yubico, firmware 5.3 and later).
@@ -330,7 +386,7 @@ func (c *Card) Metadata(slot Slot) (Metadata, error) {
 // mutual challenge and response: the card proves that it has the key too.
 func (c *Card) AuthenticateManagementKey(key []byte) error {
 	alg := alg3DES
-	if m, err := c.Metadata(managementKey); err == nil {
+	if m, err := c.Metadata(ManagementKey); err == nil {
 		alg = m.Algorithm
 	} else if se, ok := err.(*StatusError); !ok || se.SW != 0x6d00 {
 		return err
@@ -352,7 +408,7 @@ func (c *Card) AuthenticateManagementKey(key []byte) error {
 		return fmt.Errorf("the management key: %w", err)
 	}
 	bs := block.BlockSize()
-	resp, err := c.command("AUTHENTICATE", 0x00, insAuthenticate, alg, byte(managementKey), []byte{0x7c, 0x02, 0x80, 0x00})
+	resp, err := c.command("AUTHENTICATE", 0x00, insAuthenticate, alg, byte(ManagementKey), []byte{0x7c, 0x02, 0x80, 0x00})
 	if err != nil {
 		return err
 	}
@@ -369,7 +425,7 @@ func (c *Card) AuthenticateManagementKey(key []byte) error {
 	expected := make([]byte, bs)
 	block.Encrypt(expected, challenge)
 	inner := appendTLV(appendTLV(nil, 0x80, decrypted), 0x81, challenge)
-	resp, err = c.command("AUTHENTICATE", 0x00, insAuthenticate, alg, byte(managementKey), appendTLV(nil, 0x7c, inner))
+	resp, err = c.command("AUTHENTICATE", 0x00, insAuthenticate, alg, byte(ManagementKey), appendTLV(nil, 0x7c, inner))
 	if err != nil {
 		return err
 	}
