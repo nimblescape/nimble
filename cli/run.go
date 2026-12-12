@@ -34,8 +34,7 @@ func Execute(root *cobra.Command) (*cobra.Command, int) {
 		return ran, 0
 	case errors.Is(err, ErrProblems):
 		return ran, 1
-	case errors.Is(err, ErrCancelled):
-		fmt.Fprintln(os.Stderr)
+	case errors.Is(err, ErrCancelled): // the prompt has ended its line with "(cancelled)"
 		return ran, 0
 	default:
 		fmt.Fprintln(os.Stderr, Red("error:"), err)

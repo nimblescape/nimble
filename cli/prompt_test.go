@@ -1,125 +1,124 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"io"
-	"os"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
-	"github.com/AlecAivazis/survey/v2"
-	"github.com/AlecAivazis/survey/v2/core"
-	"github.com/AlecAivazis/survey/v2/terminal"
+	"github.com/nimblescape/prompt"
 )
 
+// keys gives the prompts of this package the keys of parts, each part in one read, as a
+// terminal returns each key in one read, and then the end of the input.
+func keys(t *testing.T, parts ...string) *bytes.Buffer {
+	t.Helper()
+	out := &bytes.Buffer{}
+	saved := terminal
+	terminal = &prompt.Terminal{In: &keyInput{parts: parts}, Out: out}
+	t.Cleanup(func() { terminal = saved })
+	return out
+}
+
+type keyInput struct{ parts []string }
+
+func (k *keyInput) Read(p []byte) (int, error) {
+	if len(k.parts) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, k.parts[0])
+	if n < len(k.parts[0]) {
+		k.parts[0] = k.parts[0][n:]
+	} else {
+		k.parts = k.parts[1:]
+	}
+	return n, nil
+}
+
+const down = "\x1b[B"
+
 func TestCancelled(t *testing.T) {
-	if err := cancelled(nil); err != nil {
-		t.Errorf("cancelled(nil) = %v, want nil", err)
-	}
 	exitOnCancel("q", nil) // an answered prompt: must neither panic nor exit
-	if err := cancelled(terminal.InterruptErr); !errors.Is(err, ErrCancelled) {
-		t.Errorf("cancelled(InterruptErr) = %v, want ErrCancelled", err)
-	}
-	// the end of the input: a closed terminal, or EIO after a hangup
-	for _, end := range []error{io.EOF, &os.PathError{Op: "read", Path: "/dev/stdin", Err: syscall.EIO}} {
-		if err := cancelled(end); !errors.Is(err, ErrCancelled) {
-			t.Errorf("cancelled(%v) = %v, want ErrCancelled", end, err)
-		}
-	}
-	other := errors.New("boom")
-	if err := cancelled(other); err != other {
-		t.Errorf("cancelled(other) = %v, want it unchanged", err)
+	if !errors.Is(ErrCancelled, prompt.ErrCancelled) {
+		t.Error("ErrCancelled is not the error of a cancelled prompt")
 	}
 }
 
-func TestEscReader(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	in := escReader{r}
-	read := func(sent string) string {
-		t.Helper()
-		if _, err := w.Write([]byte(sent)); err != nil {
-			t.Fatal(err)
-		}
-		b := make([]byte, 16)
-		n, err := in.Read(b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b[:n])
-	}
-	if got := read("\x1b"); got != "\x03" {
-		t.Errorf("a lone Esc reads as %q, want Ctrl+C", got)
-	}
-	if got := read("\x1b[A"); got != "\x1b[A" {
-		t.Errorf("arrow up reads as %q", got)
-	}
-	if got := read("q"); got != "q" {
-		t.Errorf("q reads as %q", got)
-	}
-	if got := read("\x04"); got != "\x03" {
-		t.Errorf("a lone Ctrl+D reads as %q, want Ctrl+C", got)
-	}
-}
-
-// A question that gets Ctrl+D or the end of its input has no answer: never its default.
+// A question that gets Esc, Ctrl+C, Ctrl+D or the end of its input has no answer: never its
+// default.
 func TestConfirmWithoutAnswer(t *testing.T) {
-	for _, sent := range []string{"\x04", ""} {
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		saved := promptIO
-		promptIO = survey.WithStdio(escReader{r}, os.Stdout, os.Stderr)
-		if _, err := w.Write([]byte(sent)); err != nil {
-			t.Fatal(err)
-		}
-		w.Close()
+	for _, sent := range []string{"\x1b", "\x03", "\x04", ""} {
+		keys(t, sent)
 		yes, err := ConfirmOrCancel("Publish these?", true)
-		promptIO = saved
-		r.Close()
 		if yes || !errors.Is(err, ErrCancelled) {
 			t.Errorf("%q: answer %v, error %v, want false and ErrCancelled", sent, yes, err)
 		}
 	}
 }
 
-// TestChecklistColumn renders survey's checklist with nimble's template: the descriptions
-// stand in one column after the options, and the answer line lists only the options.
-func TestChecklistColumn(t *testing.T) {
-	if strings.Contains(survey.MultiSelectQuestionTemplate, descOption) || !strings.Contains(survey.MultiSelectQuestionTemplate, descColumn) {
-		t.Fatal("survey's checklist template changed: nimble's description column is not in it")
+func TestSelect(t *testing.T) {
+	keys(t, down, "\r")
+	if v, err := Select("Pick:", []string{"a", "b", "c"}, "b"); err != nil || v != "c" {
+		t.Errorf("Select = %q, %v; want c (one down from the default b)", v, err)
 	}
+	keys(t, "\r")
+	if v, err := Select("Pick:", []string{"a", "b"}, "not an option"); err != nil || v != "a" {
+		t.Errorf("Select = %q, %v; want a", v, err)
+	}
+}
+
+func TestMultiSelect(t *testing.T) {
+	out := keys(t, "\r", " ", "\r")
+	v, err := MultiSelect("Pick:", []string{"a", "b"}, nil)
+	if err != nil || !slices.Equal(v, []string{"a"}) {
+		t.Errorf("MultiSelect = %q, %v; want a", v, err)
+	}
+	if !strings.Contains(out.String(), "check at least 1 option") {
+		t.Errorf("an empty answer was taken: %q", out.String())
+	}
+}
+
+// The descriptions of a checklist stand in one column after the options, and the line that
+// shows the answer lists only the checked options.
+func TestChecklist(t *testing.T) {
+	out := keys(t, "\r")
 	options := []string{"go", "nimblesec", "node"}
 	descs := []string{"Go + go tools", "nimbleSEC farm tool", "Node + nvm, npm"}
-	data := survey.MultiSelectTemplateData{
-		MultiSelect: survey.MultiSelect{Message: "Tools", Options: options},
-		Checked:     map[int]bool{0: true, 1: true},
-		Description: column(options, descs),
-		PageEntries: core.OptionAnswerList(options),
-		Config:      &survey.PromptConfig{},
+	v, err := Checklist("Tools", options, descs, []string{"go", "nimblesec"})
+	if err != nil || !slices.Equal(v, []string{"go", "nimblesec"}) {
+		t.Fatalf("Checklist = %q, %v", v, err)
 	}
-	_, out, err := core.RunTemplate(survey.MultiSelectQuestionTemplate, data) // the form without colors
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"go         Go + go tools", "nimblesec  nimbleSEC farm tool", "node       Node + nvm, npm"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q in\n%s", want, out)
+	for _, want := range []string{"go         Go + go tools", "nimblesec  nimbleSEC farm tool", "node       Node + nvm, npm", "? Tools go, nimblesec\r\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in %q", want, out.String())
 		}
 	}
-	data.ShowAnswer, data.Answer = true, "go, nimblesec" // what survey makes of the checked options
-	if _, out, _ = core.RunTemplate(survey.MultiSelectQuestionTemplate, data); !strings.Contains(out, "Tools go, nimblesec\n") || strings.Contains(out, "farm tool") {
-		t.Errorf("answer line:\n%s", out)
+	keys(t, "f", "a", "r", "m", "\x1b[D", "\r") // the filter matches a description; Left unchecks it
+	if v, err := Checklist("Tools", options, descs, []string{"nimblesec", "node"}); err != nil || !slices.Equal(v, []string{"node"}) {
+		t.Errorf("Checklist = %q, %v; want node", v, err)
 	}
-	// the filter matches a description too
-	f := filterBoth(descs)
-	if !f("FARM", "nimblesec", 1) || !f("node", "node", 2) || f("rust", "go", 0) {
-		t.Error("filter")
+	keys(t, "\r")
+	if v, err := Checklist("Tools", options, descs, nil); err != nil || v == nil || len(v) != 0 {
+		t.Errorf("Checklist = %#v, %v; want an empty answer", v, err)
+	}
+}
+
+func TestSecret(t *testing.T) {
+	out := keys(t, "\r", " tok ", "\r")
+	v, err := Secret("Token:")
+	if err != nil || v != "tok" {
+		t.Errorf("Secret = %q, %v; want tok", v, err)
+	}
+	if strings.Contains(out.String(), "tok") || !strings.Contains(out.String(), "a value is needed") {
+		t.Errorf("screen: %q", out.String())
+	}
+}
+
+func TestInput(t *testing.T) {
+	keys(t, "\x15", " x ", "\r")
+	if v, err := Input("Name:", "def", nil); err != nil || v != "x" {
+		t.Errorf("Input = %q, %v; want x", v, err)
 	}
 }
