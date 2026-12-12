@@ -90,7 +90,7 @@ func fakeHelper(mode string) {
 		answer(map[string][]byte{"mldsaSignature": pqSig, "p384Signature": rs}, 0)
 	case "create-ed25519":
 		public, key, _ := ed25519.GenerateKey(rand.Reader)
-		sealed := append(key.Seed(), make([]byte, sealedEd25519Size-ed25519.SeedSize)...)
+		sealed := append(key.Seed(), make([]byte, SealedEd25519Size-ed25519.SeedSize)...)
 		answer(map[string][]byte{"sealerKey": []byte("fake"), "sealerKemKey": []byte("fake"),
 			"sealedEd25519": sealed, "ed25519Public": public}, 0)
 	case "unseal-ed25519":

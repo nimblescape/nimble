@@ -17,9 +17,9 @@ import (
 // Ed25519Type is the ssh key type of a daily key.
 const Ed25519Type = "ssh-ed25519"
 
-// sealedEd25519Size is the size of a sealed Ed25519 key: ML-KEM-1024 ciphertext, ephemeral
+// SealedEd25519Size is the size of a sealed Ed25519 key: ML-KEM-1024 ciphertext, ephemeral
 // P-256 point, AES-GCM nonce, the 32-byte seed and the AES-GCM tag (helper/main.swift).
-const sealedEd25519Size = mlkem.CiphertextSize1024 + 65 + 12 + ed25519.SeedSize + 16
+const SealedEd25519Size = mlkem.CiphertextSize1024 + 65 + 12 + ed25519.SeedSize + 16
 
 // Ed25519HelperKey is a daily ssh key of a Mac, as the enclave helper makes it. SealerKey
 // (P-256) and SealerKEMKey (ML-KEM-1024) are the Secure Enclave's encrypted handles of its
@@ -34,7 +34,7 @@ type Ed25519HelperKey struct {
 
 // Check reports an error for a key that the helper can't use.
 func (k Ed25519HelperKey) Check() error {
-	if len(k.SealerKey) == 0 || len(k.SealerKEMKey) == 0 || len(k.SealedEd25519) != sealedEd25519Size {
+	if len(k.SealerKey) == 0 || len(k.SealerKEMKey) == 0 || len(k.SealedEd25519) != SealedEd25519Size {
 		return errors.New("the sealed Ed25519 key has the wrong form")
 	}
 	if len(k.Ed25519Public) != ed25519.PublicKeySize {

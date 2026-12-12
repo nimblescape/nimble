@@ -1,13 +1,13 @@
 package doctor
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/nimblescape/nimble/pkg/config"
@@ -16,6 +16,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
+	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
 
@@ -125,25 +126,18 @@ func mac(r *nimble.Report, c *config.Config) {
 	}
 	sort.Strings(sorted)
 	for _, label := range sorted {
-		handle := keys.HandlePath(label)
-		e, ok := keys.DailyKey(handle) // the key behind the handle, whatever else carries the label
+		_, err := keys.LoadDaily(label)
 		switch {
-		case !nimble.Exists(handle):
-			r.Bad("daily key "+label, "no key handle in ~/.ssh — nimble key enclave")
-		case !ok:
-			r.Bad("daily key "+label, "its key is missing in the Secure Enclave — nimble key enclave")
-		case !e.Valid:
-			r.Bad("daily key "+label, "expired — nimble key enclave, then nimble update all")
-		case !e.ValidTo.IsZero() && time.Until(e.ValidTo) < 30*24*time.Hour:
-			r.Bad("daily key "+label, "expires "+e.ValidTo.Format("2006-01-02")+" — nimble key enclave, then nimble update all")
+		case err == nil:
+			r.OK("daily key "+label, seal.Ed25519Type+", sealed in the Secure Enclave")
+		case !errors.Is(err, os.ErrNotExist):
+			r.Bad("daily key "+label, err.Error())
+		case nimble.Exists(keys.SKHandlePath(label) + ".pub"):
+			r.Bad("daily key "+label, "still the P-256 key of the Secure Enclave, which no host shall rely on alone — nimble key enclave, then nimble update all")
 		default:
-			valid := ""
-			if !e.ValidTo.IsZero() {
-				valid = ", valid until " + e.ValidTo.Format("2006-01-02")
-			}
-			r.OK("daily key "+label, "Secure Enclave"+valid)
+			r.Bad("daily key "+label, "none on this Mac — nimble key enclave")
 		}
-		if nimble.Exists(handle + ".old") {
+		if err == nil && len(keys.OldDailies(label)) > 0 {
 			r.Note("old daily key "+label, "kept for hosts that don't have the new one yet — after nimble update all: nimble key enclave retire [domain]")
 		}
 	}
