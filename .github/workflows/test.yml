@@ -26,6 +26,10 @@ jobs:
           go-version: stable
           cache: false
       - run: test -z "$(gofmt -l cmd pkg seal main.go)"
+      # The go command checks vendor/modules.txt against go.mod, but not the vendored files
+      # against go.sum. go mod vendor downloads each module, checks it against go.sum and
+      # writes vendor/ again, so a changed file in vendor/ shows up as a difference.
+      - run: go mod vendor && git diff --exit-code -- vendor && test -z "$(git status --porcelain -- vendor)"
       - run: go vet ./...
       - run: go test ./...
 
