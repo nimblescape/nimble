@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,7 +64,11 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 		add(false, "sshd", bad+" (for "+strings.Join(who[bad], ", ")+")"+culprit(strings.Fields(bad)[0]))
 	}
 	if !hasBad(f, "sshd") {
-		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, post-quantum key exchange only, Ed25519 and post-quantum keys only")
+		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, only nimble's key exchanges, host keys and user keys")
+	}
+	// the backup: where sshd takes only ML-DSA-87 + ECDSA P-384, a YubiKey needs a key of it
+	if known, err := sshKnows(); err == nil && slices.Equal(UserKeyTypes(known), SSHDUserKeys[0]) {
+		add(false, "backup", "sshd here takes only "+strings.Join(SSHDUserKeys[0], ", ")+", and no YubiKey backup has the type yet: only the Macs log in")
 	}
 
 	// accounts
@@ -138,66 +143,53 @@ func SSHDViolations(out string, want map[string]string) []string {
 	return bad
 }
 
-// KexViolations reads the key exchanges sshd -T offers and reports the ones that are not a
-// post-quantum hybrid (ML-KEM or Streamlined NTRU Prime, each combined with a classical
-// exchange): those a recorded session could be decrypted from later.
-func KexViolations(out string) []string {
-	var classical []string
-	for _, l := range strings.Split(out, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
-		if !ok || !strings.EqualFold(k, "kexalgorithms") {
-			continue
-		}
-		for _, a := range strings.Split(strings.TrimSpace(v), ",") {
-			if a != "" && !PostQuantumKex(a) {
-				classical = append(classical, a)
-			}
-		}
-	}
-	if len(classical) == 0 {
-		return nil
-	}
-	return []string{"kexalgorithms " + strings.Join(classical, ",") + ", want post-quantum hybrids only"}
-}
+// KexViolations reads the key exchanges sshd -T offers and reports every one outside SSHDKex.
+func KexViolations(out string) []string { return outside(out, "kexalgorithms", SSHDKex) }
 
-// KeyViolations reads the host key and user key types sshd -T takes and reports the classical
-// ones (ClassicalKeys): ECDSA, P-256 among them, and RSA. Ed25519 and the post-quantum types
-// stay.
+// KeyViolations reads the host key and user key types sshd -T takes and reports every one
+// that is not of the highest level of SSHDHostKeys and SSHDUserKeys in the list: ECDSA alone
+// (P-256 among them), RSA, a type nimble doesn't know, or Ed25519 next to ML-DSA-87 + P-384.
 func KeyViolations(out string) []string {
-	var bad []string
+	return append(levelViolations(out, "hostkeyalgorithms", SSHDHostKeys), levelViolations(out, "pubkeyacceptedalgorithms", SSHDUserKeys)...)
+}
+
+// levelViolations reports the names of key in sshd -T output that are not in the highest
+// level of levels that the list has a name of.
+func levelViolations(out, key string, levels [][]string) []string {
 	for _, l := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
-		if !ok || !strings.EqualFold(k, "hostkeyalgorithms") && !strings.EqualFold(k, "pubkeyacceptedalgorithms") {
+		if !ok || !strings.EqualFold(k, key) {
 			continue
 		}
-		var classical []string
-		for _, a := range strings.Split(strings.TrimSpace(v), ",") {
-			if a != "" && ClassicalKey(a) {
-				classical = append(classical, a)
+		names := strings.Split(strings.TrimSpace(v), ",")
+		for _, level := range levels {
+			if slices.ContainsFunc(names, func(n string) bool { return slices.Contains(level, n) }) {
+				return outside(out, key, level)
 			}
 		}
-		if len(classical) > 0 {
-			bad = append(bad, strings.ToLower(k)+" "+strings.Join(classical, ",")+", want Ed25519 and post-quantum key types only")
-		}
+		return outside(out, key, levels[len(levels)-1])
 	}
-	return bad
+	return nil
 }
 
-// ClassicalKey reports whether an ssh key type is one of ClassicalKeys.
-func ClassicalKey(name string) bool {
-	for _, p := range ClassicalKeys {
-		if ok, _ := filepath.Match(p, name); ok {
-			return true
+// outside reports the names of key in sshd -T output that are not in want.
+func outside(out, key string, want []string) []string {
+	for _, l := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if !ok || !strings.EqualFold(k, key) {
+			continue
+		}
+		var bad []string
+		for _, a := range strings.Split(strings.TrimSpace(v), ",") {
+			if a != "" && !slices.Contains(want, a) {
+				bad = append(bad, a)
+			}
+		}
+		if len(bad) > 0 {
+			return []string{key + " " + strings.Join(bad, ",") + ", want only " + strings.Join(want, ",")}
 		}
 	}
-	return false
-}
-
-// PostQuantumKex reports whether a key exchange of OpenSSH is a post-quantum hybrid:
-// mlkem768x25519-sha256, mlkem768nistp256-sha256, sntrup761x25519-sha512 and its
-// @openssh.com name.
-func PostQuantumKex(name string) bool {
-	return strings.HasPrefix(name, "mlkem") || strings.HasPrefix(name, "sntrup761")
+	return nil
 }
 
 // culprit names the sshd config lines that set key, so a failure points at the file to fix.

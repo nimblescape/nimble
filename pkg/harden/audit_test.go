@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,14 +25,17 @@ func TestKexViolations(t *testing.T) {
 	// sshd -T of Debian 12 (OpenSSH 9.2) without nimble's KexAlgorithms line
 	debian12 := "port 22\nkexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256\n"
 	got := strings.Join(KexViolations(debian12), "|")
-	if got != "kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256, want post-quantum hybrids only" {
+	if got != "kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256, want only mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com" {
+		t.Fatal(got)
+	}
+	// a hybrid that is not in the list counts too: ML-KEM-768 + P-256
+	if got := KexViolations("kexalgorithms mlkem768nistp256-sha256,mlkem768x25519-sha256\n"); len(got) != 1 || !strings.HasPrefix(got[0], "kexalgorithms mlkem768nistp256-sha256, want only ") {
 		t.Fatal(got)
 	}
 	// what nimble's line leaves: on OpenSSH 9.x, and on 10.0 and newer
 	for _, out := range []string{
 		"kexalgorithms sntrup761x25519-sha512@openssh.com\n",
 		"KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com\n",
-		"kexalgorithms mlkem768nistp256-sha256,mlkem768x25519-sha256\n",
 		"port 22\n", // no line: nothing to report here
 	} {
 		if v := KexViolations(out); len(v) != 0 {
@@ -40,88 +44,126 @@ func TestKexViolations(t *testing.T) {
 	}
 }
 
+// knows is an OpenSSH that has the names of ssh -Q, by query.
+func knows(lists map[string]string) func(query, name string) bool {
+	return func(query, name string) bool { return slices.Contains(strings.Split(lists[query], ","), name) }
+}
+
 func TestSSHDConf(t *testing.T) {
-	// the line removes every classical key exchange OpenSSH has, by wildcard
-	line := ""
-	for _, l := range strings.Split(SSHDConf, "\n") {
-		if strings.HasPrefix(l, "KexAlgorithms ") {
-			line = strings.TrimPrefix(l, "KexAlgorithms ")
+	// ssh -Q of OpenSSH 9.6 (Ubuntu 24.04): every classical algorithm, sntrup761 under its old
+	// name only, no ML-KEM, no ML-DSA; sshd has ECDSA, RSA and Ed25519 host keys
+	openssh96 := knows(map[string]string{
+		"kex":                      "diffie-hellman-group14-sha256,ecdh-sha2-nistp256,ecdh-sha2-nistp384,curve25519-sha256,sntrup761x25519-sha512@openssh.com",
+		"HostKeyAlgorithms":        "ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,rsa-sha2-512",
+		"PubkeyAcceptedAlgorithms": "ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512",
+	})
+	classicalHostKeys := func(typ string) bool { return typ != "ssh-mldsa87-p384" }
+	got, err := SSHDConf(openssh96, classicalHostKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\nPermitRootLogin no\n", "\nPasswordAuthentication no\n", "\nKbdInteractiveAuthentication no\n",
+		"\nKexAlgorithms sntrup761x25519-sha512@openssh.com\n",
+		"\nHostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com\n",
+		"\nPubkeyAcceptedAlgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("OpenSSH 9.6: no %q in\n%s", want, got)
 		}
 	}
-	if !strings.HasPrefix(line, "-") {
-		t.Fatalf("KexAlgorithms must remove from sshd's defaults, got %q", line)
+	// an OpenSSH with ML-KEM and ML-DSA-87 + P-384: only the highest standard is left
+	future := knows(map[string]string{
+		"kex":                      "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+		"HostKeyAlgorithms":        "ssh-mldsa87-p384,ssh-ed25519,ecdsa-sha2-nistp256",
+		"PubkeyAcceptedAlgorithms": "ssh-mldsa87-p384,ssh-ed25519,sk-ssh-ed25519@openssh.com,ecdsa-sha2-nistp256",
+	})
+	got, err = SSHDConf(future, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
 	}
-	removes := func(name string) bool {
-		for _, p := range strings.Split(line[1:], ",") {
-			if ok, _ := filepath.Match(p, name); ok {
-				return true
-			}
-		}
-		return false
-	}
-	classical := []string{"curve25519-sha256", "curve25519-sha256@libssh.org", "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1",
-		"diffie-hellman-group14-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group-exchange-sha1",
-		"diffie-hellman-group-exchange-sha256", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"}
-	for _, a := range classical {
-		if !removes(a) {
-			t.Error("not removed:", a)
-		}
-		if PostQuantumKex(a) {
-			t.Error("counted as post-quantum:", a)
+	for _, want := range []string{
+		"\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com\n",
+		"\nHostKeyAlgorithms ssh-mldsa87-p384\n",
+		"\nPubkeyAcceptedAlgorithms ssh-mldsa87-p384\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("future OpenSSH: no %q in\n%s", want, got)
 		}
 	}
-	for _, a := range []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"} {
-		if removes(a) {
-			t.Error("removed:", a)
-		}
-		if !PostQuantumKex(a) {
-			t.Error("not counted as post-quantum:", a)
-		}
+	// the same OpenSSH without an ML-DSA host key yet: the host key stays Ed25519
+	got, _ = SSHDConf(future, classicalHostKeys)
+	if !strings.Contains(got, "\nHostKeyAlgorithms ssh-ed25519\n") || !strings.Contains(got, "\nPubkeyAcceptedAlgorithms ssh-mldsa87-p384\n") {
+		t.Errorf("future OpenSSH, no ML-DSA host key:\n%s", got)
+	}
+	// no hybrid key exchange, or no host key of nimble's types: no file
+	if _, err := SSHDConf(knows(map[string]string{"kex": "curve25519-sha256", "HostKeyAlgorithms": "ssh-ed25519", "PubkeyAcceptedAlgorithms": "ssh-ed25519"}), classicalHostKeys); err == nil {
+		t.Error("no hybrid key exchange, and no error")
+	}
+	if _, err := SSHDConf(openssh96, func(string) bool { return false }); err == nil {
+		t.Error("no host key, and no error")
+	}
+}
+
+func TestLoginKeys(t *testing.T) {
+	lines := []string{
+		"ssh-ed25519 AAAA mac-ssh",
+		"sk-ssh-ed25519@openssh.com AAAB yubikey-safe",
+		"sk-ecdsa-sha2-nistp256@openssh.com AAAC mac-old",
+		"ssh-mldsa87-p384 AAAD mac-ssh-pq",
+	}
+	classical := knows(map[string]string{"PubkeyAcceptedAlgorithms": "ssh-ed25519,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com"})
+	got, err := LoginKeys(lines, classical)
+	if err != nil || strings.Join(got, "|") != "ssh-ed25519 AAAA mac-ssh|sk-ssh-ed25519@openssh.com AAAB yubikey-safe" {
+		t.Errorf("OpenSSH without ML-DSA: %q %v", got, err)
+	}
+	pq := knows(map[string]string{"PubkeyAcceptedAlgorithms": "ssh-mldsa87-p384,ssh-ed25519,sk-ssh-ed25519@openssh.com"})
+	got, err = LoginKeys(lines, pq)
+	if err != nil || strings.Join(got, "|") != "ssh-mldsa87-p384 AAAD mac-ssh-pq" {
+		t.Errorf("OpenSSH with ML-DSA-87 + P-384: %q %v", got, err)
+	}
+	// a host that takes ML-DSA-87 + P-384 and a domain without such a key: no weaker key instead
+	if _, err := LoginKeys(lines[:3], pq); err == nil {
+		t.Error("no key of the highest standard, and no error")
+	}
+	if got := OfTypes(lines, Ed25519); len(got) != 2 {
+		t.Errorf("sudo keys %q", got)
 	}
 }
 
 func TestSSHDKeys(t *testing.T) {
-	// both key lines remove every classical type, by wildcard, and keep Ed25519 and the
-	// post-quantum types
-	want := "-" + strings.Join(ClassicalKeys, ",")
-	for _, key := range []string{"HostKeyAlgorithms ", "PubkeyAcceptedAlgorithms "} {
-		if !strings.Contains(SSHDConf, "\n"+key+want+"\n") {
-			t.Errorf("SSHDConf has no line %q", key+want)
-		}
-	}
-	// the defaults of OpenSSH 9.2 to 10.2
-	for _, a := range []string{"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
-		"sk-ecdsa-sha2-nistp256@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com", "rsa-sha2-512", "rsa-sha2-256",
-		"rsa-sha2-512-cert-v01@openssh.com", "ssh-rsa", "ssh-rsa-cert-v01@openssh.com", "ssh-dss"} {
-		if !ClassicalKey(a) {
-			t.Error("not removed:", a)
-		}
-	}
-	for _, a := range []string{"ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com", "sk-ssh-ed25519@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com", "ssh-mldsa87-p384"} {
-		if ClassicalKey(a) {
-			t.Error("removed:", a)
-		}
-	}
-
 	// sshd -T of Debian 12 without nimble's lines, and with them
 	debian12 := "port 22\nhostkeyalgorithms ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512\npubkeyacceptedalgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-256\n"
 	got := KeyViolations(debian12)
-	if len(got) != 2 || got[0] != "hostkeyalgorithms ecdsa-sha2-nistp256-cert-v01@openssh.com,ecdsa-sha2-nistp256,rsa-sha2-512, want Ed25519 and post-quantum key types only" ||
-		got[1] != "pubkeyacceptedalgorithms sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-256, want Ed25519 and post-quantum key types only" {
+	if len(got) != 2 || got[0] != "hostkeyalgorithms ecdsa-sha2-nistp256-cert-v01@openssh.com,ecdsa-sha2-nistp256,rsa-sha2-512, want only ssh-ed25519,ssh-ed25519-cert-v01@openssh.com" ||
+		got[1] != "pubkeyacceptedalgorithms sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-256, want only ssh-ed25519,sk-ssh-ed25519@openssh.com,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com" {
 		t.Errorf("Debian 12: %q", got)
 	}
-	if got := KeyViolations("hostkeyalgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com\npubkeyacceptedalgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,ssh-mldsa87-p384\n"); got != nil {
-		t.Errorf("hardened: %q", got)
+	for _, out := range []string{
+		"hostkeyalgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com\npubkeyacceptedalgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com\n",
+		"hostkeyalgorithms ssh-mldsa87-p384\npubkeyacceptedalgorithms ssh-mldsa87-p384\n",
+	} {
+		if got := KeyViolations(out); got != nil {
+			t.Errorf("hardened %q: %q", out, got)
+		}
+	}
+	// Ed25519 next to ML-DSA-87 + P-384: only the highest standard counts
+	if got := KeyViolations("pubkeyacceptedalgorithms ssh-mldsa87-p384,ssh-ed25519\n"); len(got) != 1 || got[0] != "pubkeyacceptedalgorithms ssh-ed25519, want only ssh-mldsa87-p384" {
+		t.Errorf("Ed25519 next to ML-DSA: %q", got)
+	}
+	// a post-quantum type alone, with no ECC, is not in any level
+	if got := KeyViolations("pubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa87\n"); len(got) != 1 || !strings.HasPrefix(got[0], "pubkeyacceptedalgorithms ssh-mldsa87, want only ") {
+		t.Errorf("ML-DSA alone: %q", got)
 	}
 
-	// an Ed25519 host key must be there before nimble limits the host keys to it
+	// the host keys sshd has, by type
 	files := map[string]string{"/etc/ssh/ssh_host_ecdsa_key.pub": "ecdsa-sha2-nistp256 AAAA root@h", "/etc/ssh/ssh_host_ed25519_key.pub": "ssh-ed25519 AAAA root@h"}
 	read := func(f string) string { return files[f] }
-	if !HasEd25519HostKey("hostkey /etc/ssh/ssh_host_ecdsa_key\nhostkey /etc/ssh/ssh_host_ed25519_key\n", read) {
+	if !HasHostKey("hostkey /etc/ssh/ssh_host_ecdsa_key\nhostkey /etc/ssh/ssh_host_ed25519_key\n", "ssh-ed25519", read) {
 		t.Error("the Ed25519 host key not found")
 	}
-	if HasEd25519HostKey("hostkey /etc/ssh/ssh_host_ecdsa_key\n", read) || HasEd25519HostKey("port 22\n", read) {
-		t.Error("an Ed25519 host key found where there is none")
+	if HasHostKey("hostkey /etc/ssh/ssh_host_ecdsa_key\n", "ssh-ed25519", read) || HasHostKey("port 22\n", "ssh-ed25519", read) || HasHostKey("hostkey /etc/ssh/ssh_host_ed25519_key\n", "ssh-mldsa87-p384", read) {
+		t.Error("a host key found where there is none")
 	}
 }
 
