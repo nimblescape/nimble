@@ -34,7 +34,7 @@ nimble tool use go                    # pick a Go version from its releases and 
 nimble tool list                      # the catalog, and updates of the pinned languages
 nimble service add claude owner/app --host devbox   # a Claude Code server for a repo
 nimble status; nimble doctor all      # what is installed vs. wanted; a health check
-nimble update all --yubikey           # reach the hosts with a YubiKey backup (new Mac, lost or expired daily key)
+nimble update all --yubikey           # reach the hosts with a YubiKey backup (new Mac, lost daily key)
 nimble token add cherry provider=cherry   # seal an API token for every registered key (once per Mac: nimble token key enclave)
 nimble token run cherry=CHERRY_AUTH_TOKEN -- terraform plan   # open it (Touch ID) into a variable of one command
 nimble push                           # check, commit and publish config changes

@@ -245,7 +245,7 @@ func signRequest(msg []byte, who string) string {
 	return strings.ReplaceAll(signReason(data, who), "\n", " ") + " — " + keyName(blob)
 }
 
-// signReason is the Touch ID dialog's reason for a signature, after macOS's "ctkcardtoken is
+// signReason is the Touch ID dialog's reason for a signature, after macOS's "nimble-enclave is
 // trying to": what (a login names the user; any other signature through an ssh session is
 // pam_rssh's sudo confirmation, or git over ssh), then on a line of its own who asks.
 func signReason(data []byte, who string) string {
