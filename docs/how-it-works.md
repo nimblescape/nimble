@@ -97,6 +97,7 @@ An **administration domain** decides which keys a host trusts (see [Keys and dom
 | `sudoAllowed` | accounts that keep their sudo rights, e.g. a service account | none |
 | `jump` | the host in `hosts/` this one is reached through (ssh's `ProxyJump`); `address` is then resolved there | none: reached directly |
 | `reach` | hosts in `hosts/` (or `all`) this managed host gets ssh entries for, in its own ssh config | none: no ssh config on the host |
+| `fqdn` | the host's full name, which its SSH host certificate names; ssh checks the host by the certificate when a CA in `keys/hostca/` vouches for the name (see [SSH host CAs](#ssh-host-cas)) | none: ssh checks the host key it saw first |
 
 ```yaml
 # hosts/devbox.yaml
@@ -110,7 +111,7 @@ services:
     state: enabled
 ```
 
-`host create` asks for mode, the host it is reached through (when there are others; `--jump`, empty for directly), address, admin user, domain and the template to copy (`--template`; the default is `defaultTemplate`, `none` copies nothing; a host reached over ssh only gets none), copies that template's tools and shell into the file, checks and writes it, regenerates the ssh config (on a workstation) and offers `nimble init <name>`. A host name has lower-case letters, digits, `.`, `-` and `_`. `host set <name> key=value…` changes `address`, `user`, `domain`, `mode`, `shell`, `tools` (comma list), `jump` or `reach` (comma list; an empty value removes the key), validates the whole repo and restores the file if that fails. A changed `jump` is in the workstation's ssh config at once; for a changed entry (address, user, mode, jump) it also names the hosts whose own ssh config has one for it, to update (see [ssh config](#ssh-config)). `template=<name>` isn't a setting: it copies that template's tools and shell over the host's, after saying which of the host's tools that drops (they stay installed; `tool select` uninstalls) and, on a terminal, asking. `host edit` opens the file in your editor (see "The editor" below) and validates it when you close it. `host show <name>` prints the configuration as nimble applies it: the file's settings and the defaults it leaves out (`mode: managed`, `user: debian`, the first domain, `harden: full`; on a workstation no admin user, domain or hardening), each value not from the file marked `# default`; the file's leading comments are kept. `host remove` deletes the file, unless another host's `jump` or `reach` names it; the host itself is not touched. `host list` shows a jump as `user@address via <jump>`.
+`host create` asks for mode, the host it is reached through (when there are others; `--jump`, empty for directly), address, admin user, domain and the template to copy (`--template`; the default is `defaultTemplate`, `none` copies nothing; a host reached over ssh only gets none), copies that template's tools and shell into the file, checks and writes it, regenerates the ssh config (on a workstation) and offers `nimble init <name>`. A host name has lower-case letters, digits, `.`, `-` and `_`. `host set <name> key=value…` changes `address`, `user`, `domain`, `mode`, `shell`, `tools` (comma list), `jump`, `reach` (comma list) or `fqdn` (an empty value removes the key), validates the whole repo and restores the file if that fails. A changed `jump` is in the workstation's ssh config at once; for a changed entry (address, user, mode, jump) it also names the hosts whose own ssh config has one for it, to update (see [ssh config](#ssh-config)). `template=<name>` isn't a setting: it copies that template's tools and shell over the host's, after saying which of the host's tools that drops (they stay installed; `tool select` uninstalls) and, on a terminal, asking. `host edit` opens the file in your editor (see "The editor" below) and validates it when you close it. `host show <name>` prints the configuration as nimble applies it: the file's settings and the defaults it leaves out (`mode: managed`, `user: debian`, the first domain, `harden: full`; on a workstation no admin user, domain or hardening), each value not from the file marked `# default`; the file's leading comments are kept. `host remove` deletes the file, unless another host's `jump` or `reach` names it; the host itself is not touched. `host list` shows a jump as `user@address via <jump>`.
 
 ### Templates
 
@@ -242,6 +243,7 @@ Host devbox
 - The skeleton's `ssh/defaults` adds connection sharing (`ControlMaster auto`, `ControlPersist 5m`), `IdentitiesOnly yes` and, on a Mac, the default daily key for hosts outside `hosts/`. A config repo made before the sealed daily key still names the P-256 key there (`~/.ssh/id_ecdsa_sk_rk_ssh` with macOS's provider): change it to `IdentityFile ~/.ssh/id_ed25519_enclave_ssh` once the handover has ended. The file is yours, so nimble doesn't change it.
 - The generated file starts with `IgnoreUnknown UseKeychain`: that option is known only to macOS's own ssh, and a line with it in `~/.ssh/config` would otherwise stop the OpenSSH nimble sets up.
 - A host with `jump: <host>` gets `ProxyJump <host>`: ssh connects to that host first and on from there to the address, which that host resolves (an address of its own network works). Both hops log in with the workstation's daily key, so the jump host sees no key and the agent is forwarded to the target only. `nimble init` makes its first password login through the jump host too, and `--yubikey` reaches the jump host with the YubiKey as well (it hands ssh a config file with `-F`, which ssh passes on to the jump; `-o` options it doesn't).
+- A host with an `fqdn` that a CA in `keys/hostca/` vouches for gets `HostKeyAlias <fqdn>`, `UserKnownHostsFile ~/.nimble/cache/known_hosts` and `StrictHostKeyChecking yes`: ssh checks it by its host certificate alone, which must name the fqdn, and learns no host key on the first login (see [SSH host CAs](#ssh-host-cas)).
 - The workstation's ssh config, `ssh/defaults` included, stays on the workstation: no snapshot carries it.
 
 **A host's own ssh config.** `reach` gives a managed host ssh entries for other hosts, so `ssh grizzly` works on swan too:
@@ -252,7 +254,7 @@ nimble host set swan reach=grizzly                    # then: nimble update swan
 ```
 
 - The workstation renders the entries into that host's snapshot only (`ssh/config`); apply on the host writes them to `~/.nimble/cache/ssh_config` and includes it at the top of the host's `~/.ssh/config` (the old one backed up). With `reach` removed, apply takes both out again. Without `reach`, the host's ssh config is never touched.
-- An entry has `HostName`, `User`, `ProxyJump` (unless the target is reached through this host itself) and, for managed targets, `ForwardAgent yes`: no `IdentityFile`, no keys on the host. Logins take the workstation's key from the agent forwarded there, so Touch ID confirms each one on the workstation — and sudo on the target too.
+- An entry has `HostName`, `User`, `ProxyJump` (unless the target is reached through this host itself), the lines of a host certificate as on the workstation (the snapshot carries `keys/hostca/`, and apply writes the host's `~/.nimble/cache/known_hosts`) and, for managed targets, `ForwardAgent yes`: no `IdentityFile`, no keys on the host. Logins take the workstation's key from the agent forwarded there, so Touch ID confirms each one on the workstation — and sudo on the target too.
 - `reach: all` means every host in `hosts/` but itself and the workstations; a reached host's jump host gets an entry too. `host show` lists what the entries are.
 - A change to a reached host (address, user, mode, jump) or to `reach` gets to the host with `nimble update <host>`; `host set` names the hosts. Set on the host itself, `reach` is read back like any change there and rendered with the workstation's next `nimble update <host>`.
 
@@ -467,6 +469,7 @@ Every harden run ends by checking the effective configuration, whatever wrote it
 | sudo rights | `sudo -l -U <user>` (read in the C locale) for every login account (uid 1000–59999 with a login shell) | only the admin (and `sudoAllowed`) may sudo, the admin without NOPASSWD |
 | PAM | `/etc/pam.d/sudo`, `common-auth`, `sshd`, `su` | an active pam_rssh line before `common-auth`; no `auth sufficient pam_permit.so` |
 | sudo keys | `/etc/security/authorized_keys/<admin>.keys` | present, owned by root, not writable by others |
+| host certificate | only on a host whose `fqdn` a CA in `keys/hostca/` vouches for: the `HostCertificate` files of `sshd -T` | a certificate of the Ed25519 host key, a host certificate, signed by such a CA (its key and an Ed25519 signature that verifies), the `fqdn` among its principals, valid now and for 30 more days. nimble writes no `HostCertificate` itself |
 
 The `sudo` level checks only the admin's sudo rights (no NOPASSWD), PAM and the sudo keys. Any finding makes harden fail and the update end with an error; apply and `service sync` still run.
 
@@ -533,6 +536,20 @@ A host whose sshd takes only `ssh-mldsa87-p384` trusts no Ed25519 key, so the Ed
 - **pcscd.** nimble talks to pcscd itself, in Go (`seal/internal/pcsc`, no cgo): it speaks the protocol 4.4 of pcsc-lite and takes 4.5 or 4.6 when pcscd names one of them (pcscd 2.3.3 of Debian 13 speaks only 4.5). The PIV commands are in `seal/internal/piv`. `test/pcscd.sh` runs them against the real pcscd of each supported release, with a simulated YubiKey in the virtual reader of vsmartcard.
 - **Removing it.** `nimble key remove <name>` removes the three keys of the YubiKey `<name>` and the records. `nimble key remove yubikey-pq/<name>` removes only the `ssh-mldsa87-p384` key, and `nimble key remove yubikey-mldsa44-ed25519/<name>` only the `ssh-mldsa44-ed25519` key.
 - **Not yet.** A Mac can't make or use these keys: PIV on macOS goes through its own smart card framework, not pcscd. `--yubikey` still offers only the Ed25519 key, so it doesn't reach a host whose sshd takes only `ssh-mldsa87-p384` or `ssh-mldsa44-ed25519`. No OpenSSH release knows `ssh-mldsa87-p384` yet, so a login with that key needs OpenSSH from its development branch on both ends. And no real YubiKey has made or used the keys yet: the tests use a simulated YubiKey.
+
+### SSH host CAs
+
+An SSH host CA vouches for the host keys of a group of hosts with certificates. ssh then checks such a host by its certificate, not by a host key it saw before. nimble makes neither the CA nor the certificates: it trusts the CA's line and checks the certificates.
+
+- **The inventory.** `keys/hostca/<name>.pub` holds one line, as the CA prints it: `@cert-authority <host patterns> <key type> <key> [comment]`. A pattern has `*` and `?`, and a leading `!` excludes. A pattern that matches any host, such as `*`, is refused. `nimble key hostca <name> '<line>'` adds a CA or replaces its line, `nimble key hostca <name> --remove` removes it, and `nimble key hostca` lists the CAs and the hosts each vouches for.
+- **The hosts.** `nimble host set <host> fqdn=<name>` names the host as its certificate does. A host whose `fqdn` a CA's patterns match is checked by its certificate alone, on the workstation and on every host that reaches it (see [ssh config](#ssh-config)). A host without `fqdn`, or outside the patterns, keeps its `known_hosts`.
+- **known_hosts.** nimble writes the CA lines into `~/.nimble/cache/known_hosts`, on the workstation and on the hosts (the snapshot carries `keys/hostca/`). Without a CA, the file goes.
+- **The order.** Add the CA line and the `fqdn` after the host offers its certificate: until then ssh refuses the host. Before the CA line reaches a machine, ssh there still checks the host by its plain host key in `known_hosts`, also when the host offers a certificate.
+- **The audit.** harden's audit on a host with such an `fqdn` checks its certificate (see [The audit](#the-audit)), and reports it 30 days before it ends.
+
+### Login keys for an access list
+
+`nimble key access <name>` prints the `ssh-mldsa87-p384` keys of every Mac in `keys/pq/` (the label of the first domain, or `--domain`) as the user `<name>` of an access list of a nimbleSEC farm (`access.yaml`). Each key is a pair: the ML-DSA-87 public key (2592 bytes) and the uncompressed ECDSA P-384 point (97 bytes), in base64. The output goes under `users:` of the file. A Mac's key then serves both its ssh logins and the terminal of nimbleSEC, which takes the Mac's key file `~/.ssh/id_mldsa87_p384_<label>.enclave`. `--yubikey` adds the keys of the YubiKey backups (`keys/yubikey-pq/`).
 
 ## Tokens
 

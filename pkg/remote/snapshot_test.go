@@ -126,6 +126,24 @@ func TestSnapshotSSHConfig(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "ssh/defaults")); err == nil {
 		t.Error("the workstation's ssh/defaults must not be in the snapshot")
 	}
+	// with a host CA and grizzly's fqdn: the CA line goes along, and swan checks grizzly by
+	// its certificate
+	const ca = "@cert-authority *.example.io ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl CA\n"
+	w("keys/hostca/lab.pub", ca)
+	w("hosts/grizzly.yaml", "address: 10.0.20.5\njump: swan\nfqdn: grizzly.example.io\n")
+	dirCA, err := Snapshot("swan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dirCA)
+	if b, _ := os.ReadFile(filepath.Join(dirCA, "keys/hostca/lab.pub")); string(b) != ca {
+		t.Errorf("the CA line in the snapshot: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dirCA, "ssh/config")); !strings.Contains(string(b), "  HostKeyAlias grizzly.example.io\n  UserKnownHostsFile ~/.nimble/cache/known_hosts\n  StrictHostKeyChecking yes\n") {
+		t.Errorf("ssh/config with the CA:\n%s", b)
+	}
+	os.Remove(filepath.Join(repo, "keys/hostca/lab.pub"))
+	w("hosts/grizzly.yaml", "address: 10.0.20.5\njump: swan\n")
 	// grizzly reaches nothing: no ssh config
 	dir2, err := Snapshot("grizzly")
 	if err != nil {

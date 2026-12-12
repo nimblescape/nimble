@@ -60,6 +60,8 @@ func settings(h config.Host) []keyval.Setting {
 	if !h.Workstation() {
 		out = append(out, keyval.Setting{Key: "jump", Help: "the host it is reached through (ProxyJump)", Value: h.Jump, Show: or(h.Jump, "— directly"),
 			Choices: append([]keyval.Choice{{Value: "", Desc: "directly"}}, others...)})
+		out = append(out, keyval.Setting{Key: "fqdn", Help: "full name its SSH host certificate names (checked when a CA in keys/hostca vouches for it)",
+			Value: h.FQDN, Show: or(h.FQDN, "—")})
 	}
 	if h.Managed() {
 		reach := strings.Join(h.Reach, ",")

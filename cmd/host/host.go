@@ -322,7 +322,7 @@ func touchesSSH(settings []string) bool {
 func touchesEntry(settings []string) bool {
 	for _, kv := range settings {
 		switch k, _, _ := strings.Cut(kv, "="); k {
-		case "address", "user", "mode", "jump":
+		case "address", "user", "mode", "jump", "fqdn":
 			return true
 		}
 	}
@@ -334,7 +334,7 @@ func reachers(name string) []string {
 	hs, _ := config.Hosts()
 	var out []string
 	for _, h := range hs {
-		if h.Name != name && h.Managed() && strings.Contains(hosts.HostSSHConfig(h, hs), "Host "+name+"\n") {
+		if h.Name != name && h.Managed() && strings.Contains(hosts.HostSSHConfig(h, hs, nil), "Host "+name+"\n") {
 			out = append(out, h.Name)
 		}
 	}
@@ -591,7 +591,7 @@ func merged(c *config.Config, h config.Host, head string) (string, error) {
 			// what its ssh config holds: "all" expanded, and the hosts on the way
 			hs, _ := config.Hosts()
 			var got []string
-			for _, l := range strings.Split(hosts.HostSSHConfig(h, hs), "\n") {
+			for _, l := range strings.Split(hosts.HostSSHConfig(h, hs, nil), "\n") {
 				if n, ok := strings.CutPrefix(l, "Host "); ok {
 					got = append(got, n)
 				}

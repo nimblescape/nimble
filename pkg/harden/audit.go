@@ -2,6 +2,8 @@ package harden
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
@@ -26,11 +29,12 @@ type Finding struct {
 // account's sudo rights as sudo itself evaluates them (sudo -l), the PAM stack, the accounts
 // and the sudo key file. Something else (cloud-init, an image's defaults, a package, a hand
 // edit) may have overridden nimble's files. Needs root.
-func Audit(admin string, allowed []string) []Finding { return AuditLevel(admin, allowed, "full") }
+func Audit(admin string, allowed []string) []Finding { return AuditLevel(admin, allowed, "full", "") }
 
 // AuditLevel audits a host hardened at level: "full", or "sudo" (only the sudo part:
-// PAM, the sudo keys, no NOPASSWD rule for the admin).
-func AuditLevel(admin string, allowed []string, level string) []Finding {
+// PAM, the sudo keys, no NOPASSWD rule for the admin). fqdn is the host's full name: when a
+// CA in keys/hostca vouches for it, the audit checks the host certificate sshd offers.
+func AuditLevel(admin string, allowed []string, level, fqdn string) []Finding {
 	var f []Finding
 	add := func(ok bool, name, detail string) { f = append(f, Finding{ok, name, detail}) }
 	if level == "sudo" {
@@ -66,6 +70,18 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 	}
 	if !hasBad(f, "sshd") {
 		add(true, "sshd", "effective config: no root login, keys only, no empty passwords, only nimble's key exchanges, host keys and user keys")
+	}
+	// the host certificate, where a CA vouches for the host: the ssh entries of the
+	// workstation and of other hosts check this host by it alone
+	if cas, err := keys.HostCAs(); err != nil {
+		add(false, "host certificate", err.Error())
+	} else if len(keys.TrustingCAs(cas, fqdn)) > 0 {
+		out, err := exec.Command("/usr/sbin/sshd", "-T", "-C", "user="+admin+",host=localhost,addr=127.0.0.1").Output()
+		if err != nil {
+			add(false, "host certificate", "sshd -T failed: "+err.Error())
+		} else {
+			f = append(f, HostCertFinding(string(out), fqdn, cas, time.Now(), os.ReadFile))
+		}
 	}
 	// the backup: where sshd takes only a level above Ed25519 (ML-DSA-87 + ECDSA P-384, or
 	// ML-DSA-44 + Ed25519), a YubiKey needs a key of it
@@ -122,6 +138,91 @@ func AuditLevel(admin string, allowed []string, level string) []Finding {
 
 	f = append(f, sudoAudit(admin)...)
 	return f
+}
+
+// certRenewal is how long before its end a host certificate is reported: time to sign a new
+// one before ssh refuses the host.
+const certRenewal = 30 * 24 * time.Hour
+
+// HostCertFinding checks the host certificate that sshd offers (sshdT: the output of sshd
+// -T) for the host fqdn: a certificate of the Ed25519 host key, signed by a CA of cas that
+// vouches for fqdn, with fqdn as a principal, valid now and for 30 more days. read reads a
+// file. nimble writes no HostCertificate itself: it only checks the one that is there.
+func HostCertFinding(sshdT, fqdn string, cas []keys.HostCA, now time.Time, read func(string) ([]byte, error)) Finding {
+	bad := func(detail string) Finding { return Finding{false, "host certificate", detail} }
+	var hostKeys, certs []string
+	for _, l := range strings.Split(sshdT, "\n") {
+		switch k, v, _ := strings.Cut(strings.TrimSpace(l), " "); k {
+		case "hostkey":
+			hostKeys = append(hostKeys, v)
+		case "hostcertificate":
+			certs = append(certs, v)
+		}
+	}
+	var ed25519Key []byte
+	for _, p := range hostKeys {
+		if b, err := read(p + ".pub"); err == nil {
+			if k := keys.Parse(string(b)); k.Type == "ssh-ed25519" {
+				ed25519Key, _ = base64.StdEncoding.DecodeString(k.Key)
+			}
+		}
+	}
+	switch {
+	case len(ed25519Key) == 0:
+		return bad("sshd has no Ed25519 host key, so no certificate of it")
+	case len(certs) == 0:
+		return bad("sshd offers no host certificate, and ssh checks " + fqdn + " by its certificate only: a certificate of the Ed25519 host key with the principal " + fqdn + " and HostCertificate in /etc/ssh/sshd_config.d/")
+	}
+	var cert keys.HostCert
+	var found bool
+	var problems []string
+	for _, p := range certs {
+		b, err := read(p)
+		if err == nil {
+			line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+			if cert, err = keys.ParseHostCert(line); err == nil && bytes.Equal(cert.Key, ed25519Key) {
+				found = true
+				break
+			}
+		}
+		if err != nil {
+			problems = append(problems, p+": "+err.Error())
+		}
+	}
+	if !found {
+		return bad("no certificate of the Ed25519 host key among " + strings.Join(certs, ", ") + " " + strings.Join(problems, "; "))
+	}
+	if cert.CertType != 2 {
+		return bad("the certificate is a user certificate, not a host certificate")
+	}
+	var signer string
+	var why []string
+	for _, ca := range keys.TrustingCAs(cas, fqdn) {
+		if err := cert.SignedBy(ca); err != nil {
+			why = append(why, "keys/hostca/"+ca.Name+": "+err.Error())
+		} else {
+			signer = ca.Name
+			break
+		}
+	}
+	if signer == "" {
+		return bad("no CA in keys/hostca that vouches for " + fqdn + " signed it (" + strings.Join(why, "; ") + ")")
+	}
+	if !slices.Contains(cert.Principals, fqdn) {
+		return bad("it names " + strings.Join(cert.Principals, ", ") + ", not " + fqdn + ": ssh refuses the host")
+	}
+	valid, end := cert.Valid(now)
+	until := "no end"
+	if !end.IsZero() {
+		until = end.Local().Format("2006-01-02 15:04")
+	}
+	switch {
+	case !valid:
+		return bad("not valid now (ends " + until + "): sign a new one")
+	case !end.IsZero() && end.Sub(now) < certRenewal:
+		return bad("ends " + until + ", in less than 30 days: sign a new one")
+	}
+	return Finding{true, "host certificate", "of the Ed25519 host key, for " + fqdn + ", signed by keys/hostca/" + signer + ", valid until " + until}
 }
 
 func hasBad(f []Finding, prefix string) bool {
