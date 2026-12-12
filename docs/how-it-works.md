@@ -294,7 +294,7 @@ The tool catalog is built into nimble; `nimble tool list` shows it with ✓ (wan
 | `claude` | Claude Code's official installer (`~/.local/bin/claude`) | the same | its own auto-update |
 | `lima` | Homebrew | Lima's release in `~/.local`, QEMU from apt | `brew upgrade` / a newer release |
 | `task` | Homebrew (`go-task`) | Task's release binary in `~/.local/bin` | `brew upgrade` / a newer release |
-| `nimblesec` | built from the private repo `nimblescape/nimbleSEC` (a shallow clone in `~/.nimble/cache/src/nimbleSEC`, `go -C devops build` as its taskfile does, the pinned Go) into `~/.local/bin/nimblesec`; needs `go` and read access (gh's login, else git's credentials). After each build, nimble writes the zsh and bash completion of nimblesec (see [nimblesec's completion](#nimblesecs-completion)). With `nimblesecFarm` in `nimble.yaml`, also a shallow clone of that farm repo in `~/.nimble/cache/src/nimblesec-farm`, which the dotfiles name in `NIMBLESEC_FARM` (see [nimblesec's farm](#nimblesecs-farm)) | the same | built again when `main` has a new commit; the farm's clone takes the newest commit of its `main` |
+| `nimblesec` | built from the private repo `nimblescape/nimblesec` (a shallow clone in `~/.nimble/cache/src/nimblesec`, `go -C devops build` as its taskfile does, the pinned Go) into `~/.local/bin/nimblesec`; needs `go` and read access (gh's login, else git's credentials). After each build, nimble writes the zsh and bash completion of nimblesec (see [nimblesec's completion](#nimblesecs-completion)). With `nimblesecFarm` in `nimble.yaml`, also a shallow clone of that farm repo in `~/.nimble/cache/src/nimblesec-farm`, which the dotfiles name in `NIMBLESEC_FARM` (see [nimblesec's farm](#nimblesecs-farm)) | the same | built again when `main` has a new commit; the farm's clone takes the newest commit of its `main` |
 | `iterm2` | Homebrew cask (skipped if iTerm.app exists) | skipped (macOS only) | its own updater |
 
 - On a Mac the tools come from Homebrew; without it, nimble runs Homebrew's installer first (see [Applying the config to a machine](#applying-the-config-to-a-machine)).
@@ -772,7 +772,7 @@ Both take host names or `all`; they then run on the hosts over SSH.
 | `~/sdk/go<version>`, `~/.local/go` | with `go` | Go |
 | `~/.nvm`, `~/.cargo`, `~/.rustup`, `~/.local/bin/uv`, `~/.local/bin/python3`, `~/.config/uv/.python-version` | with the languages | the language toolchains |
 | `~/.local/bin/starship`, `~/.local/bin/task`, `~/.local/bin/limactl` (and Lima in `~/.local`) | Debian, with those tools | release binaries |
-| `~/.local/bin/nimblesec`, `~/.nimble/cache/src/nimbleSEC`, `~/.nimble/cache/src/nimblesec-farm`, `~/.nimble/cache/zsh/_nimblesec`, `~/.local/share/bash-completion/completions/nimblesec` | with `nimblesec` | nimblesec, the clone it is built from, the clone of its farm (`nimblesecFarm`) and its completion scripts |
+| `~/.local/bin/nimblesec`, `~/.nimble/cache/src/nimblesec`, `~/.nimble/cache/src/nimblesec-farm`, `~/.nimble/cache/zsh/_nimblesec`, `~/.local/share/bash-completion/completions/nimblesec` | with `nimblesec` | nimblesec, the clone it is built from, the clone of its farm (`nimblesecFarm`) and its completion scripts |
 | `/etc/apt/keyrings/<name>.gpg`, `/etc/apt/sources.list.d/<name>.list` | Debian | vendor apt repositories |
 | `/usr/local/bin/nimble-shell`, `/usr/local/bin/nimble-apt-guard`, `/etc/apt/apt.conf.d/50nimble-zsh-guard` | Debian with zsh | the zsh launcher and guard |
 | `~/.ssh/authorized_keys` (managed block) | hosts | the trusted keys |

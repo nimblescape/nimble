@@ -116,7 +116,7 @@ func TestFarmSync(t *testing.T) {
 // caches, its pinned Go and gh's login.
 func TestNimblesec(t *testing.T) {
 	if os.Getenv("NIMBLE_TEST_NIMBLESEC") == "" {
-		t.Skip("needs network and access to nimblescape/nimbleSEC: NIMBLE_TEST_NIMBLESEC=1")
+		t.Skip("needs network and access to nimblescape/nimblesec: NIMBLE_TEST_NIMBLESEC=1")
 	}
 	realHome, _ := os.UserHomeDir()
 	goEnv := func(k string) string {
