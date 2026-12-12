@@ -355,3 +355,23 @@ func TestTokenGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestNimblesecFarm(t *testing.T) {
+	dir := repo(t)
+	base := "format: 2\ndefaultTemplate: dev\ndomains:\n  nimblescape:\n    label: ssh\nlinks: []\n"
+	tools := []string{"starship", "go", "docker"}
+	for farm, ok := range map[string]bool{
+		"owner/farm": true, "my-org/farm.config_1": true,
+		"farm": false, "owner/": false, "/farm": false, "owner/farm.git": false, "-owner/farm": false,
+		"owner/farm/x": false, "https://github.com/owner/farm": false, "owner/farm name": false,
+	} {
+		os.WriteFile(filepath.Join(dir, "nimble.yaml"), []byte(base+"nimblesecFarm: '"+farm+"'\n"), 0o644)
+		errs := Validate(tools)
+		if reported := len(errs) > 0 && strings.Contains(errs[0].Error(), "nimblesecFarm"); reported == ok {
+			t.Errorf("nimblesecFarm %q: reported %v, errors %v", farm, reported, errs)
+		}
+		if c, err := Load(); err != nil || c.NimblesecFarm != farm {
+			t.Errorf("nimblesecFarm %q: loaded %q, %v", farm, c.NimblesecFarm, err)
+		}
+	}
+}
