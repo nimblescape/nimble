@@ -199,12 +199,12 @@ func selectTools(h config.Host, remote bool) error {
 		return errors.New("tool select needs a terminal — without one: nimble host set " + h.Name + " tools=a,b,c")
 	}
 	catalog := setup.CatalogFor(targetOS(remote))
-	labels, checked, names := addChoices(catalog, h.Tools)
-	chosen, err := nimble.Checklist("Tools for "+h.Name+" — check to add, uncheck to remove (space toggles, enter applies):", labels, checked)
+	names, descs, checked := addChoices(catalog, h.Tools)
+	chosen, err := nimble.Checklist("Tools for "+h.Name+" — check to add, uncheck to remove (space toggles, enter applies):", names, descs, checked)
 	if err != nil {
 		return err
 	}
-	add, drop := picked(catalog, chosen, names, h.Tools)
+	add, drop := picked(catalog, chosen, h.Tools)
 	if len(add) == 0 && len(drop) == 0 {
 		nimble.Say("nothing changed")
 		return nil
@@ -308,35 +308,32 @@ func change(h config.Host, remote bool, add, drop []string) error {
 	return hosts.Nimble(h.Name, hosts.Opts{Agent: true}, "tool uninstall "+strings.Join(drop, " "))
 }
 
-// addChoices is tool select's list: every catalog tool with its short label, the host
-// file's tools checked. names maps a label back.
-func addChoices(catalog []setup.Tool, has []string) (labels, checked []string, names map[string]string) {
+// addChoices is tool select's list: every catalog tool by name with its short label, the
+// host file's tools checked.
+func addChoices(catalog []setup.Tool, has []string) (names, descs, checked []string) {
 	own := map[string]bool{}
 	for _, t := range has {
 		own[t] = true
 	}
-	names = map[string]string{}
 	for _, t := range catalog {
 		short := t.Short
 		if short == "" {
 			short = t.Desc
 		}
-		l := fmt.Sprintf("%-9s %s", t.Name, short)
 		if own[t.Name] {
-			checked = append(checked, l)
+			checked = append(checked, t.Name)
 		}
-		labels = append(labels, l)
-		names[l] = t.Name
+		names, descs = append(names, t.Name), append(descs, short)
 	}
-	return labels, checked, names
+	return names, descs, checked
 }
 
-// picked splits the answer, in catalog order: the newly checked tools (add) and the
-// unchecked tools of the host file (drop).
-func picked(catalog []setup.Tool, chosen []string, names map[string]string, has []string) (add, drop []string) {
+// picked splits the answer (tool names), in catalog order: the newly checked tools (add)
+// and the unchecked tools of the host file (drop).
+func picked(catalog []setup.Tool, chosen, has []string) (add, drop []string) {
 	on, own := map[string]bool{}, map[string]bool{}
-	for _, l := range chosen {
-		on[names[l]] = true
+	for _, name := range chosen {
+		on[name] = true
 	}
 	for _, t := range has {
 		own[t] = true

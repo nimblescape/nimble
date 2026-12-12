@@ -4,10 +4,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/AlecAivazis/survey/v2"
+	"github.com/AlecAivazis/survey/v2/core"
 	"github.com/AlecAivazis/survey/v2/terminal"
 )
 
@@ -84,5 +86,40 @@ func TestConfirmWithoutAnswer(t *testing.T) {
 		if yes || !errors.Is(err, ErrCancelled) {
 			t.Errorf("%q: answer %v, error %v, want false and ErrCancelled", sent, yes, err)
 		}
+	}
+}
+
+// TestChecklistColumn renders survey's checklist with nimble's template: the descriptions
+// stand in one column after the options, and the answer line lists only the options.
+func TestChecklistColumn(t *testing.T) {
+	if strings.Contains(survey.MultiSelectQuestionTemplate, descOption) || !strings.Contains(survey.MultiSelectQuestionTemplate, descColumn) {
+		t.Fatal("survey's checklist template changed: nimble's description column is not in it")
+	}
+	options := []string{"go", "nimblesec", "node"}
+	descs := []string{"Go + go tools", "nimbleSEC farm tool", "Node + nvm, npm"}
+	data := survey.MultiSelectTemplateData{
+		MultiSelect: survey.MultiSelect{Message: "Tools", Options: options},
+		Checked:     map[int]bool{0: true, 1: true},
+		Description: column(options, descs),
+		PageEntries: core.OptionAnswerList(options),
+		Config:      &survey.PromptConfig{},
+	}
+	_, out, err := core.RunTemplate(survey.MultiSelectQuestionTemplate, data) // the form without colors
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"go         Go + go tools", "nimblesec  nimbleSEC farm tool", "node       Node + nvm, npm"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	data.ShowAnswer, data.Answer = true, "go, nimblesec" // what survey makes of the checked options
+	if _, out, _ = core.RunTemplate(survey.MultiSelectQuestionTemplate, data); !strings.Contains(out, "Tools go, nimblesec\n") || strings.Contains(out, "farm tool") {
+		t.Errorf("answer line:\n%s", out)
+	}
+	// the filter matches a description too
+	f := filterBoth(descs)
+	if !f("FARM", "nimblesec", 1) || !f("node", "node", 2) || f("rust", "go", 0) {
+		t.Error("filter")
 	}
 }

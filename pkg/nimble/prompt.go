@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/AlecAivazis/survey/v2/terminal"
@@ -127,14 +128,53 @@ func MultiSelect(message string, options, defaults []string) ([]string, error) {
 }
 
 // Checklist is MultiSelect where checking nothing is an answer too (everything unchecked).
-func Checklist(message string, options, checked []string) ([]string, error) {
+// descs, one for each option, stand in a column after the options and match the filter too;
+// the line that shows the answer lists only the checked options.
+func Checklist(message string, options, descs, checked []string) ([]string, error) {
 	stopSpinner()
 	v := []string{}
-	err := survey.AskOne(&survey.MultiSelect{Message: message, Options: options, Default: checked, PageSize: 20}, &v, promptIO)
-	if err != nil {
+	p := &survey.MultiSelect{Message: message, Options: options, Default: checked, PageSize: 20}
+	if len(descs) == len(options) {
+		p.Description, p.Filter = column(options, descs), filterBoth(descs)
+	}
+	if err := survey.AskOne(p, &v, promptIO); err != nil {
 		return nil, cancelled(err)
 	}
 	return v, nil
+}
+
+// descOption is how survey shows an option with its description: "option - description".
+// nimble shows the description in a column instead (see column).
+const (
+	descOption = `{{ if ne ($.GetDescription .CurrentOpt) "" }} - {{color "cyan"}}{{ $.GetDescription .CurrentOpt }}{{color "reset"}}{{end}}`
+	descColumn = `{{ $.GetDescription .CurrentOpt }}`
+)
+
+func init() {
+	survey.MultiSelectQuestionTemplate = strings.Replace(survey.MultiSelectQuestionTemplate, descOption, descColumn, 1)
+}
+
+// column gives each option's description with the spaces that align the descriptions in
+// one column, two spaces after the longest option.
+func column(options, descs []string) func(string, int) string {
+	w := 0
+	for _, o := range options {
+		w = max(w, utf8.RuneCountInString(o))
+	}
+	return func(_ string, i int) string {
+		if i < 0 || i >= len(descs) || descs[i] == "" {
+			return ""
+		}
+		return strings.Repeat(" ", w-utf8.RuneCountInString(options[i])+2) + descs[i]
+	}
+}
+
+// filterBoth matches the typed filter against an option and its description, ignoring case.
+func filterBoth(descs []string) func(string, string, int) bool {
+	return func(filter, option string, i int) bool {
+		f := strings.ToLower(filter)
+		return strings.Contains(strings.ToLower(option), f) || (i >= 0 && i < len(descs) && strings.Contains(strings.ToLower(descs[i]), f))
+	}
 }
 
 // Ask asks a question; an empty answer is def.

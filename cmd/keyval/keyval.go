@@ -219,23 +219,31 @@ func edit(s Setting) (string, error) {
 		pick, err := nimble.Select(msg+" (ESC: back):", labels, def)
 		return value[pick].Value, err
 	}
+	// a list: the choices by value, their descriptions in a column, so the answer shows the
+	// values alone
 	current := map[string]bool{}
 	for _, v := range strings.Split(s.Value, ",") {
 		current[v] = true
 	}
-	var checked []string
-	for _, l := range labels {
-		if current[value[l].Value] {
-			checked = append(checked, l)
+	var shown, descs, checked []string
+	byShown := map[string]Choice{}
+	for _, c := range s.Choices {
+		o := c.Value
+		if o == "" {
+			o = "—"
+		}
+		shown, descs, byShown[o] = append(shown, o), append(descs, c.Desc), c
+		if current[c.Value] {
+			checked = append(checked, o)
 		}
 	}
-	picks, err := nimble.Checklist(msg+" (space toggles, enter takes, ESC: back):", labels, checked)
+	picks, err := nimble.Checklist(msg+" (space toggles, enter takes, ESC: back):", shown, descs, checked)
 	if err != nil {
 		return "", err
 	}
 	var vs []string
-	for _, l := range picks {
-		c := value[l]
+	for _, o := range picks {
+		c := byShown[o]
 		if c.Alone {
 			return c.Value, nil
 		}
