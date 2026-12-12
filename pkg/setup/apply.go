@@ -79,7 +79,7 @@ func Apply(o Options) error {
 			removeStub(name)
 			continue
 		}
-		if err := stub(name, c.NimblesecFarm != ""); err != nil {
+		if err := stub(name, c.NimblesecFarm); err != nil {
 			return err
 		}
 	}
@@ -171,8 +171,9 @@ func lexists(p string) bool {
 // TailMarker starts the section of a managed dotfile that other tools appended to.
 const TailMarker = "# ── Added by other tools (nimble keeps these as they are) ──"
 
-// stubBody is the managed part of a dotfile. farm: nimble.yaml names a farm for nimblesec.
-func stubBody(name string, farm bool) []string {
+// stubBody is the managed part of a dotfile. farm: the farm for nimblesec that nimble.yaml
+// names (owner/name), "" for none.
+func stubBody(name, farm string) []string {
 	home := `export NIMBLE_HOME="` + nimble.HomeRel(nimble.Repo()) + `"`
 	// last, after your shell files (see aliasesScript)
 	aliases := `[ -r "$NIMBLE_HOME/cache/` + AliasesFile + `" ] && . "$NIMBLE_HOME/cache/` + AliasesFile + `"   # nimble alias, <host> alone: ssh <host>`
@@ -182,8 +183,8 @@ func stubBody(name string, farm bool) []string {
 	if Darwin() {
 		agent = []string{agentEnv()}
 	}
-	if farm {
-		agent = append(agent, farmEnv())
+	if farm != "" {
+		agent = append(agent, farmEnv(farm))
 	}
 	switch name {
 	case ".zshenv":
@@ -206,7 +207,7 @@ func stubBody(name string, farm bool) []string {
 
 // stub writes a managed dotfile: a header that says where things go, the lines that load
 // the repo's shell files, and — kept as they are — lines that installers appended.
-func stub(name string, farm bool) error {
+func stub(name, farm string) error {
 	head := []string{
 		nimble.StubMark + " — don't edit this part; nimble rewrites it.",
 		"#   every machine: ~/.nimble/shell/common.sh  (zsh only: shell/zsh/, bash only: shell/bash/)",

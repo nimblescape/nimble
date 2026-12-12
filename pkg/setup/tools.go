@@ -88,7 +88,7 @@ var Catalog = []Tool{
 	{Name: "task", Desc: "Task runner for Taskfile.yml (go-task)", Short: "task runner", Installed: has("task"),
 		Install: either(brewUnlessPresent("task", "go-task", false), taskDebian),
 		Remove:  either0(brewRemove("go-task", false), removeLocal("task")), Update: either(func(*config.Pins) error { return brewUpgrade("go-task", false) }, taskDebianUpdate)},
-	{Name: "nimblesec", Desc: "nimbleSEC's farm tool, built from the private repo nimblescape/nimbleSEC into ~/.local/bin/nimblesec, with its zsh and bash completion and a clone of the farm of nimblesecFarm in nimble.yaml (needs gh auth login)",
+	{Name: "nimblesec", Desc: "nimbleSEC's farm tool, built from the private repo nimblescape/nimblesec into ~/.local/bin/nimblesec, with its zsh and bash completion and a clone of the farm of nimblesecFarm in nimble.yaml (needs gh auth login)",
 		Short: "nimbleSEC farm tool", Requires: []string{"go"}, Installed: nimblesecInstalled,
 		Install: nimblesecInstall, Update: nimblesecUpdate, Remove: nimblesecRemove},
 	{Name: "iterm2", Desc: "iTerm2 terminal (settings: personal/macos/iterm2)", Short: "terminal app", OS: "macos", Installed: itermInstalled,

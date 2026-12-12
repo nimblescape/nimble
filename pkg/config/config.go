@@ -34,9 +34,16 @@ type Config struct {
 	// by another slice; locking the screen or sleep ends it. Default DefaultTokenGrant.
 	TokenGrant string `yaml:"tokenGrant,omitempty"`
 	// NimblesecFarm: the GitHub repository (owner/name) of the farm configuration that the
-	// tool nimblesec reads. Where nimblesec is installed, nimble keeps a clone of it and points
-	// NIMBLESEC_FARM there. Empty: no clone, NIMBLESEC_FARM is left alone.
+	// tool nimblesec reads. Where nimblesec is installed, nimble keeps a clone of it in a
+	// folder with the repository's name and points NIMBLESEC_FARM there. Empty: no clone,
+	// NIMBLESEC_FARM is left alone.
 	NimblesecFarm string `yaml:"nimblesecFarm,omitempty"`
+}
+
+// FarmName is the name of the farm repository owner/name: the folder of its clone ("" for "").
+func FarmName(repo string) string {
+	_, name, _ := strings.Cut(repo, "/")
+	return name
 }
 
 // DefaultTokenGrant is the grant without tokenGrant in nimble.yaml.
@@ -423,6 +430,9 @@ func Validate(tools []string) []error {
 	}
 	if c.NimblesecFarm != "" && (!RepoRe.MatchString(c.NimblesecFarm) || strings.HasSuffix(c.NimblesecFarm, ".git")) {
 		bad("nimble.yaml: nimblesecFarm %q (a GitHub repository: owner/name)", c.NimblesecFarm)
+	} else if name := FarmName(c.NimblesecFarm); name == "." || name == ".." || strings.EqualFold(name, "nimblesec") {
+		// the clone is ~/.nimble/cache/src/<name>, next to the clone nimblesec is built from
+		bad("nimble.yaml: nimblesecFarm %q (its name is the folder of its clone: not ., .. or nimblesec)", c.NimblesecFarm)
 	}
 	if len(c.Domains) == 0 {
 		bad("nimble.yaml: no domains")

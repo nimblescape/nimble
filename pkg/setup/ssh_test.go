@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nimblescape/nimble/pkg/nimble"
 )
 
 // On a host, apply installs the ssh entries from its snapshot and includes them at the top
@@ -201,8 +203,14 @@ func TestTerminalHosts(t *testing.T) {
 	if h := TerminalHosts(); h != nil {
 		t.Errorf("no farm: %q", h)
 	}
-	os.MkdirAll(nimblesecFarmSrc(), 0o755)
-	if h := TerminalHosts(); !slices.Equal(h, []string{"grizzly", FarmFolder}) {
+	// nimble.yaml names the farm owner/suicora-farm: its clone is the folder suicora-farm
+	os.MkdirAll(nimble.Repo(), 0o755)
+	os.WriteFile(nimble.RepoFile("nimble.yaml"), []byte("format: 2\ndefaultTemplate: dev\ndomains:\n  nimblescape:\n    label: ssh\nlinks: []\nnimblesecFarm: owner/suicora-farm\n"), 0o644)
+	if h := TerminalHosts(); h != nil {
+		t.Errorf("a farm with no clone: %q", h)
+	}
+	os.MkdirAll(farmSrc("owner/suicora-farm"), 0o755)
+	if h := TerminalHosts(); !slices.Equal(h, []string{"grizzly", "suicora-farm"}) {
 		t.Errorf("the farm's clone: %q", h)
 	}
 	t.Setenv("NIMBLESEC_FARM", filepath.Join(home, "own-farm"))

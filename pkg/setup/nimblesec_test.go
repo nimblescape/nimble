@@ -53,8 +53,16 @@ func TestFarmSync(t *testing.T) {
 	old := githubURL
 	githubURL = func(repo string) string { return "file://" + filepath.Join(base, repo+".git") }
 	t.Cleanup(func() { githubURL = old })
-	src := nimblesecFarmSrc()
-	has := func(file string) bool { _, err := os.Stat(filepath.Join(src, file)); return err == nil }
+	src := farmSrc("owner/farm")
+	if filepath.Base(src) != "farm" {
+		t.Fatalf("the clone of owner/farm is %s, not in a folder farm", src)
+	}
+	in := func(dir, file string) bool { _, err := os.Stat(filepath.Join(dir, file)); return err == nil }
+	has := func(file string) bool { return in(src, file) }
+	// the clone nimblesec is built from (also with the old name nimbleSEC) is no farm clone
+	for _, name := range []string{"nimblesec", "nimbleSEC"} {
+		os.MkdirAll(nimble.CacheDir("src", name, ".git"), 0o755)
+	}
 
 	commit("owner/farm", "network.yaml")
 	farmSync("owner/farm", false)
@@ -75,38 +83,51 @@ func TestFarmSync(t *testing.T) {
 	if farmSync("owner/farm", true); has("hosts.yaml") {
 		t.Error("updated over a change of its own")
 	}
+	// another farm: cloned in the folder of its name, the earlier clone kept with its change
+	other := farmSrc("owner/other")
 	commit("owner/other", "other.yaml")
-	if farmSync("owner/other", true); !has("network.yaml") || has("other.yaml") {
-		t.Error("replaced a clone with a change of its own")
+	if farmSync("owner/other", true); !has("network.yaml") || !in(other, "other.yaml") {
+		t.Error("removed a clone with a change of its own, or did not clone the other farm")
 	}
 	git(src, "checkout", "--quiet", "--", "network.yaml")
 
-	// another repository: cloned anew
-	if farmSync("owner/other", false); !has("other.yaml") || has("network.yaml") {
-		t.Error("not cloned anew for another repository")
+	// the earlier clone, now with no change of its own: removed
+	if farmSync("owner/other", false); nimble.Exists(src) || !in(other, "other.yaml") {
+		t.Error("the clone of the earlier farm is not removed")
+	}
+
+	// another repository with the same name: cloned anew in the same folder
+	commit("owner2/other", "owner2.yaml")
+	if farmSync("owner2/other", false); !in(other, "owner2.yaml") || in(other, "other.yaml") {
+		t.Error("not cloned anew for another repository with the same name")
 	}
 
 	// the dotfile line: set from the clone, a value of its own kept
 	sh := func(pre string) string {
-		out, _ := exec.Command("sh", "-c", pre+"NIMBLE_HOME="+nimble.Repo()+"\n"+farmEnv()+"\necho \"[$NIMBLESEC_FARM]\"").Output()
+		out, _ := exec.Command("sh", "-c", pre+"NIMBLE_HOME="+nimble.Repo()+"\n"+farmEnv("owner2/other")+"\necho \"[$NIMBLESEC_FARM]\"").Output()
 		return strings.TrimSpace(string(out))
 	}
-	if got := sh("unset NIMBLESEC_FARM; "); got != "["+src+"]" {
+	if got := sh("unset NIMBLESEC_FARM; "); got != "["+other+"]" {
 		t.Errorf("dotfile line: %s", got)
 	}
 	if got := sh("NIMBLESEC_FARM=/mine; "); got != "[/mine]" {
 		t.Errorf("dotfile line over a value of its own: %s", got)
 	}
 	for _, name := range []string{".zshenv", ".bashrc", ".profile"} {
-		if !strings.Contains(strings.Join(stubBody(name, true), "\n"), "NIMBLESEC_FARM") ||
-			strings.Contains(strings.Join(stubBody(name, false), "\n"), "NIMBLESEC_FARM") {
+		if !strings.Contains(strings.Join(stubBody(name, "owner2/other"), "\n"), "NIMBLESEC_FARM") ||
+			strings.Contains(strings.Join(stubBody(name, ""), "\n"), "NIMBLESEC_FARM") {
 			t.Errorf("%s: NIMBLESEC_FARM line only with a farm", name)
 		}
 	}
 
-	// nimble.yaml names no farm: removed
-	if farmSync("", true); nimble.Exists(src) {
+	// nimble.yaml names no farm: removed; the clone nimblesec is built from stays
+	if farmSync("", true); nimble.Exists(other) {
 		t.Error("not removed")
+	}
+	for _, name := range []string{"nimblesec", "nimbleSEC"} {
+		if !nimble.Exists(nimble.CacheDir("src", name, ".git")) {
+			t.Errorf("removed the clone %s that nimblesec is built from", name)
+		}
 	}
 }
 
