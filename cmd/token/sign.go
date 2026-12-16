@@ -8,6 +8,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // nimble agent holds this Mac's daily keys and post-quantum keys: it lists them and answers
@@ -156,7 +157,7 @@ func localIdentities() []seal.AgentIdentity {
 		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+"post-quantum key "+l.Label)
 	}
 	for _, l := range keys.LocalMLDSA44s() {
-		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+seal.MLDSA44Ed25519Type+" key "+l.Label)
+		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+sshkey.MLDSA44Ed25519Type+" key "+l.Label)
 	}
 	for _, l := range keys.LocalDailies() {
 		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+"daily key "+l.Label)

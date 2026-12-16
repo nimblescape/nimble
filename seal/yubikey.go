@@ -13,6 +13,7 @@ import (
 
 	"github.com/nimblescape/nimble/seal/internal/pcsc"
 	"github.com/nimblescape/nimble/seal/internal/piv"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // YubiKeyPQ is the post-quantum ssh key of a YubiKey (yubikeyssh.go): what nimble keeps of
@@ -29,16 +30,16 @@ type YubiKeyPQ struct {
 }
 
 // Public is the key's ssh-mldsa87-p384 public key.
-func (k YubiKeyPQ) Public() CompositeKey {
-	return CompositeKey{MLDSA: k.MLDSAPublic, P384: k.P384Public}
+func (k YubiKeyPQ) Public() sshkey.CompositeKey {
+	return sshkey.CompositeKey{MLDSA: k.MLDSAPublic, P384: k.P384Public}
 }
 
 // Check reports a record that nimble can't use.
 func (k YubiKeyPQ) Check() error {
-	if _, _, err := k.Public().keys(); err != nil {
+	if _, _, err := k.Public().Keys(); err != nil {
 		return err
 	}
-	if len(k.KEMPublic) != 1568 || len(k.SealerPublic) != p384PointSize || len(k.SealedMLDSA) != SealedMLDSASize || len(k.Credential) == 0 {
+	if len(k.KEMPublic) != 1568 || len(k.SealerPublic) != sshkey.P384PointSize || len(k.SealedMLDSA) != SealedMLDSASize || len(k.Credential) == 0 {
 		return errors.New("an incomplete YubiKey post-quantum key")
 	}
 	if _, err := ecdh.P384().NewPublicKey(k.SealerPublic); err != nil {
@@ -164,8 +165,8 @@ func signYubiKeyPQ(c *piv.Card, k YubiKeyPQ, pin, hmac, data []byte) ([]byte, er
 	if !bytes.Equal(pq.PublicKey().Bytes(), k.MLDSAPublic) {
 		return nil, errors.New("the opened ML-DSA-87 key is not the key's")
 	}
-	m := CompositeMessage(data)
-	mldsaSig, err := pq.Sign(nil, m, &mldsa.Options{Context: CompositeLabel})
+	m := sshkey.CompositeMessage(data)
+	mldsaSig, err := pq.Sign(nil, m, &mldsa.Options{Context: sshkey.CompositeLabel})
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +175,7 @@ func signYubiKeyPQ(c *piv.Card, k YubiKeyPQ, pin, hmac, data []byte) ([]byte, er
 	if err != nil {
 		return nil, fmt.Errorf("the P-384 signature of PIV slot 9a: %w", err)
 	}
-	sig, err := CompositeSignature(mldsaSig, rs)
+	sig, err := sshkey.CompositeSignature(mldsaSig, rs)
 	if err != nil {
 		return nil, err
 	}

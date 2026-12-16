@@ -10,10 +10,11 @@ import (
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // A Mac with macOS 26 or later also has a post-quantum key for each daily key label: an
-// ssh-mldsa87-p384 key (seal.CompositeType), ML-DSA-87 in the Secure Enclave and P-384
+// ssh-mldsa87-p384 key (sshkey.CompositeType), ML-DSA-87 in the Secure Enclave and P-384
 // sealed for it, which the enclave helper makes and uses (Touch ID for every signature).
 //
 //	~/.ssh/id_mldsa87_p384_<label>.pub      the public key, ssh's IdentityFile
@@ -43,10 +44,10 @@ var postQuantumKinds = map[string]struct {
 	typ string
 	mac bool
 }{
-	KindPQ:             {seal.CompositeType, true},
-	KindMLDSA44:        {seal.MLDSA44Ed25519Type, true},
-	KindYubiKeyPQ:      {seal.CompositeType, false},
-	KindYubiKeyMLDSA44: {seal.MLDSA44Ed25519Type, false},
+	KindPQ:             {sshkey.CompositeType, true},
+	KindMLDSA44:        {sshkey.MLDSA44Ed25519Type, true},
+	KindYubiKeyPQ:      {sshkey.CompositeType, false},
+	KindYubiKeyMLDSA44: {sshkey.MLDSA44Ed25519Type, false},
 }
 
 // PostQuantum returns the post-quantum keys (ssh-mldsa87-p384 and ssh-mldsa44-ed25519) of the
@@ -109,7 +110,7 @@ func loadPQ(label string, old bool) (LocalPQ, error) {
 	if err := json.Unmarshal(b, &l.Key); err != nil {
 		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
 	}
-	if _, err := seal.ParseCompositeKey(l.Blob()); err != nil {
+	if _, err := sshkey.ParseCompositeKey(l.Blob()); err != nil {
 		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
 	}
 	if err := l.Key.Check(); err != nil {
@@ -143,5 +144,5 @@ func SavePQ(label string, k seal.HelperKey, comment string) error {
 // WritePQPublic (re)writes the public key line of a local post-quantum key, unless the file
 // already holds this key.
 func WritePQPublic(l LocalPQ, comment string) error {
-	return writePublic(l.Path()+".pub", seal.CompositeType, l.Blob(), comment)
+	return writePublic(l.Path()+".pub", sshkey.CompositeType, l.Blob(), comment)
 }

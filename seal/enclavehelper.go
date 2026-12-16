@@ -19,9 +19,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
-// The enclave helper keeps the post-quantum keys of a Mac: the ssh keys (CompositeType) and
+// The enclave helper keeps the post-quantum keys of a Mac: the ssh keys (sshkey.CompositeType) and
 // the sealing keys of nimble token (ML-KEM-1024 + P-384). CryptoKit has the Secure Enclave
 // keys for ML-DSA and ML-KEM only in Swift, so the helper is a small Swift program,
 // helper/main.swift, which describes its requests. nimble compiles it on the Mac with swiftc
@@ -89,7 +91,7 @@ func buildHelper(dir string, source []byte) (Helper, error) {
 
 // SealedP384Size is the size of a sealed P-384 key: ML-KEM-1024 ciphertext, ephemeral P-256
 // point, AES-GCM nonce, the 48-byte scalar and the AES-GCM tag (helper/main.swift).
-const SealedP384Size = mlkem.CiphertextSize1024 + 65 + 12 + p384ScalarSize + 16
+const SealedP384Size = mlkem.CiphertextSize1024 + 65 + 12 + sshkey.P384ScalarSize + 16
 
 // ErrOldHelperKey is the error for a key whose P-384 key an older nimble sealed for a P-256
 // key of the Secure Enclave alone. The helper opens only the seal of ML-KEM-1024 + ECC.
@@ -140,8 +142,8 @@ type HelperKey struct {
 func (k HelperKey) Check() error { return checkSealed(k.SealerKEMKey, k.SealedP384) }
 
 // Public is the key's public part.
-func (k HelperKey) Public() CompositeKey {
-	return CompositeKey{MLDSA: k.MLDSAPublic, P384: k.P384Public}
+func (k HelperKey) Public() sshkey.CompositeKey {
+	return sshkey.CompositeKey{MLDSA: k.MLDSAPublic, P384: k.P384Public}
 }
 
 // Create makes a new key: an ML-DSA-87 key and the two sealer keys (ML-KEM-1024 and P-256) in
@@ -151,7 +153,7 @@ func (h Helper) Create() (HelperKey, error) {
 	if err := h.run(map[string]any{"op": "create"}, &k, time.Minute); err != nil {
 		return HelperKey{}, err
 	}
-	if _, err := ParseCompositeKey(k.Public().Blob()); err != nil {
+	if _, err := sshkey.ParseCompositeKey(k.Public().Blob()); err != nil {
 		return HelperKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
 	}
 	if err := k.Check(); err != nil {
@@ -172,7 +174,7 @@ func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
 		"mldsaKey": k.MLDSAKey, "mldsaPublic": k.MLDSAPublic,
 		"sealerKey": k.SealerKey, "sealerKemKey": k.SealerKEMKey,
 		"sealedP384": k.SealedP384, "p384Public": k.P384Public,
-		"message": CompositeMessage(data), "context": []byte(CompositeLabel),
+		"message": sshkey.CompositeMessage(data), "context": []byte(sshkey.CompositeLabel),
 	}
 	var answer struct {
 		MLDSA []byte `json:"mldsaSignature"`
@@ -181,7 +183,7 @@ func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
 	if err := h.run(req, &answer, 3*time.Minute); err != nil { // Touch ID waits for the user
 		return nil, err
 	}
-	sig, err := CompositeSignature(answer.MLDSA, answer.P384)
+	sig, err := sshkey.CompositeSignature(answer.MLDSA, answer.P384)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +199,7 @@ func (h Helper) Sign(k HelperKey, data []byte, reason string) ([]byte, error) {
 // signature against MLDSAPublic and the P-384 key against P384Public before it returns them.
 // The caller uses the P-384 key for one signature and then drops it.
 func (h Helper) SignUnseal(k HelperKey, message, context []byte, reason string) (mldsaSignature []byte, p384 *ecdsa.PrivateKey, err error) {
-	pq, _, err := k.Public().keys()
+	pq, _, err := k.Public().Keys()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -222,7 +224,7 @@ func (h Helper) SignUnseal(k HelperKey, message, context []byte, reason string) 
 	if err := mldsa.Verify(pq, message, answer.MLDSA, &mldsa.Options{Context: string(context)}); err != nil {
 		return nil, nil, errors.New("the helper's ML-DSA-87 signature does not verify")
 	}
-	if len(answer.P384) != p384ScalarSize {
+	if len(answer.P384) != sshkey.P384ScalarSize {
 		return nil, nil, errors.New("the helper's P-384 key has the wrong length")
 	}
 	key, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), answer.P384)
@@ -291,7 +293,7 @@ func (h Helper) Decapsulate(k EnclaveSealKey, enc []byte, reason string) (pq, t 
 	if err := checkSealed(k.SealerKEMKey, k.SealedP384); err != nil {
 		return nil, nil, err
 	}
-	ct, peer := enc[:len(enc)-p384PointSize], enc[len(enc)-p384PointSize:]
+	ct, peer := enc[:len(enc)-sshkey.P384PointSize], enc[len(enc)-sshkey.P384PointSize:]
 	if _, err := ecdh.P384().NewPublicKey(peer); err != nil { // checked here, not only by the helper
 		return nil, nil, err
 	}
@@ -361,7 +363,7 @@ func CheckHelper(dir string, log func(string)) error {
 	if err != nil {
 		return err
 	}
-	log("made a throwaway " + CompositeType + " key: ML-DSA-87 in the Secure Enclave, P-384 sealed for it")
+	log("made a throwaway " + sshkey.CompositeType + " key: ML-DSA-87 in the Secure Enclave, P-384 sealed for it")
 	data := []byte("nimble key pq-check")
 	if _, err := h.Sign(k, data, "check nimble's post-quantum ssh key (1 of 2)"); err != nil {
 		return err

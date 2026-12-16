@@ -2,8 +2,10 @@
 // a workstation, so that sudo on a host asks for Touch ID or a touch of a hardware key in
 // place of a password.
 //
-// pam_exec, a module of Linux-PAM, starts nimble under the name Name for every sudo, before
-// the normal password check in sudo's PAM files:
+// The program nimble-sudo-confirm (cmd/nimble-sudo-confirm) runs this package and nothing
+// else. Every nimble release for Linux ships it next to nimble (Beside), and nimble harden
+// copies it to Path. pam_exec, a module of Linux-PAM, starts it for every sudo, before the
+// normal password check in sudo's PAM files:
 //
 //	auth sufficient pam_exec.so quiet quiet_log seteuid type=auth /usr/local/lib/nimble/nimble-sudo-confirm
 //
@@ -31,7 +33,6 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -44,13 +45,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 const (
-	// Name is the program name that pam_exec starts. nimble runs this package, and nothing
-	// else, when it is started under this name (main.go).
+	// Name is the program that pam_exec starts.
 	Name = "nimble-sudo-confirm"
-	// Path is where harden installs nimble under Name: a root-owned copy.
+	// Package is the Go package of the program in the nimble source.
+	Package = "./cmd/" + Name
+	// Path is where harden installs the program: a root-owned copy.
 	Path = "/usr/local/lib/nimble/" + Name
 	// KeyDir holds the sudo keys: one root-owned file USER.keys for each user.
 	KeyDir = "/etc/security/authorized_keys"
@@ -63,6 +67,12 @@ const (
 	// runLimit ends the program in any case, a little after agentLimit.
 	runLimit = agentLimit + 10*time.Second
 )
+
+// Beside is where a nimble release ships the program: in the same folder as the nimble
+// binary at nimblePath, such as ~/.local/bin or /usr/bin.
+func Beside(nimblePath string) string {
+	return filepath.Join(filepath.Dir(nimblePath), Name)
+}
 
 // Services are the PAM services the program confirms: sudo, and sudo-i for sudo -i on
 // Debian and Ubuntu.
@@ -294,15 +304,15 @@ func dialAgent(socket string, uid int) (net.Conn, error) {
 // the session ID, and a signature of another namespace (git, file) never verifies here.
 func SignedData(nonce []byte, host, user string) []byte {
 	var msg []byte
-	msg = appendString(msg, nonce)
-	msg = appendString(msg, []byte(host))
-	msg = appendString(msg, []byte(user))
+	msg = sshkey.AppendString(msg, nonce)
+	msg = sshkey.AppendString(msg, []byte(host))
+	msg = sshkey.AppendString(msg, []byte(user))
 	h := sha512.Sum512(msg)
 	data := []byte("SSHSIG")
-	data = appendString(data, []byte(Namespace))
-	data = appendString(data, nil) // reserved
-	data = appendString(data, []byte("sha512"))
-	return appendString(data, h[:])
+	data = sshkey.AppendString(data, []byte(Namespace))
+	data = sshkey.AppendString(data, nil) // reserved
+	data = sshkey.AppendString(data, []byte("sha512"))
+	return sshkey.AppendString(data, h[:])
 }
 
 // IsSignedData reports whether data has the form of SignedData: the nimble agent names such a
@@ -311,12 +321,12 @@ func IsSignedData(data []byte) bool {
 	if len(data) < 6 || string(data[:6]) != "SSHSIG" {
 		return false
 	}
-	r := reader{b: data[6:]}
-	ns := r.string()
-	reserved := r.string()
-	alg := r.string()
-	hash := r.string()
-	return r.done() && string(ns) == Namespace && len(reserved) == 0 &&
+	r := sshkey.NewReader(data[6:])
+	ns := r.String()
+	reserved := r.String()
+	alg := r.String()
+	hash := r.String()
+	return r.Done() && string(ns) == Namespace && len(reserved) == 0 &&
 		string(alg) == "sha512" && len(hash) == sha512.Size
 }
 
@@ -364,49 +374,3 @@ func (k Key) Fingerprint() string {
 	h := sha256.Sum256(k.Blob)
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(h[:])
 }
-
-// appendString appends an SSH string: a 4-byte big-endian length, then the bytes.
-func appendString(b, s []byte) []byte {
-	b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
-	return append(b, s...)
-}
-
-// reader reads SSH wire data. The first error sticks.
-type reader struct {
-	b   []byte
-	err error
-}
-
-func (r *reader) byte() byte {
-	if r.err != nil || len(r.b) < 1 {
-		r.err = errors.New("short data")
-		return 0
-	}
-	v := r.b[0]
-	r.b = r.b[1:]
-	return v
-}
-
-func (r *reader) uint32() uint32 {
-	if r.err != nil || len(r.b) < 4 {
-		r.err = errors.New("short data")
-		return 0
-	}
-	v := binary.BigEndian.Uint32(r.b)
-	r.b = r.b[4:]
-	return v
-}
-
-func (r *reader) string() []byte {
-	n := r.uint32()
-	if r.err != nil || uint64(len(r.b)) < uint64(n) {
-		r.err = errors.New("short data")
-		return nil
-	}
-	v := r.b[:n]
-	r.b = r.b[n:]
-	return v
-}
-
-// done reports whether all data was read without an error.
-func (r *reader) done() bool { return r.err == nil && len(r.b) == 0 }

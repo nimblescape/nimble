@@ -14,13 +14,13 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The key types, the strongest first.
 const (
-	typeMLDSA87P384    = seal.CompositeType      // ML-DSA-87 + ECDSA P-384
-	typeMLDSA44Ed25519 = seal.MLDSA44Ed25519Type // ML-DSA-44 + Ed25519
+	typeMLDSA87P384    = sshkey.CompositeType      // ML-DSA-87 + ECDSA P-384
+	typeMLDSA44Ed25519 = sshkey.MLDSA44Ed25519Type // ML-DSA-44 + Ed25519
 	typeEd25519        = "ssh-ed25519"
 	typeSKEd25519      = "sk-ssh-ed25519@openssh.com" // Ed25519 on a FIDO2 security key
 )
@@ -128,10 +128,10 @@ func parseKey(line string) (Key, error) {
 func (k Key) check() error {
 	switch k.Type {
 	case typeMLDSA87P384:
-		_, err := seal.ParseCompositeKey(k.Blob)
+		_, err := sshkey.ParseCompositeKey(k.Blob)
 		return err
 	case typeMLDSA44Ed25519:
-		_, err := seal.ParseMLDSA44Ed25519Key(k.Blob)
+		_, err := sshkey.ParseMLDSA44Ed25519Key(k.Blob)
 		return err
 	case typeEd25519:
 		_, err := parseEd25519(k.Blob)
@@ -148,13 +148,13 @@ func (k Key) check() error {
 func (k Key) Verify(data, sig []byte) error {
 	switch k.Type {
 	case typeMLDSA87P384:
-		pub, err := seal.ParseCompositeKey(k.Blob)
+		pub, err := sshkey.ParseCompositeKey(k.Blob)
 		if err != nil {
 			return err
 		}
 		return pub.Verify(data, sig)
 	case typeMLDSA44Ed25519:
-		pub, err := seal.ParseMLDSA44Ed25519Key(k.Blob)
+		pub, err := sshkey.ParseMLDSA44Ed25519Key(k.Blob)
 		if err != nil {
 			return err
 		}
@@ -164,9 +164,9 @@ func (k Key) Verify(data, sig []byte) error {
 		if err != nil {
 			return err
 		}
-		r := &reader{b: sig}
-		typ, s := r.string(), r.string()
-		if !r.done() || string(typ) != typeEd25519 || len(s) != ed25519.SignatureSize {
+		r := sshkey.NewReader(sig)
+		typ, s := r.String(), r.String()
+		if !r.Done() || string(typ) != typeEd25519 || len(s) != ed25519.SignatureSize {
 			return errors.New("not an " + typeEd25519 + " signature")
 		}
 		if !ed25519.Verify(pub, data, s) {
@@ -181,9 +181,9 @@ func (k Key) Verify(data, sig []byte) error {
 
 // parseEd25519 reads an ssh-ed25519 key blob: string type, string key (32 bytes).
 func parseEd25519(blob []byte) (ed25519.PublicKey, error) {
-	r := &reader{b: blob}
-	typ, pub := r.string(), r.string()
-	if !r.done() || string(typ) != typeEd25519 || len(pub) != ed25519.PublicKeySize {
+	r := sshkey.NewReader(blob)
+	typ, pub := r.String(), r.String()
+	if !r.Done() || string(typ) != typeEd25519 || len(pub) != ed25519.PublicKeySize {
 		return nil, errors.New("not an " + typeEd25519 + " public key")
 	}
 	return ed25519.PublicKey(pub), nil
@@ -192,9 +192,9 @@ func parseEd25519(blob []byte) (ed25519.PublicKey, error) {
 // parseSKEd25519 reads an sk-ssh-ed25519@openssh.com key blob (OpenSSH PROTOCOL.u2f):
 // string type, string key (32 bytes), string application.
 func parseSKEd25519(blob []byte) (ed25519.PublicKey, []byte, error) {
-	r := &reader{b: blob}
-	typ, pub, app := r.string(), r.string(), r.string()
-	if !r.done() || string(typ) != typeSKEd25519 || len(pub) != ed25519.PublicKeySize || len(app) == 0 {
+	r := sshkey.NewReader(blob)
+	typ, pub, app := r.String(), r.String(), r.String()
+	if !r.Done() || string(typ) != typeSKEd25519 || len(pub) != ed25519.PublicKeySize || len(app) == 0 {
 		return nil, nil, errors.New("not an " + typeSKEd25519 + " public key")
 	}
 	return ed25519.PublicKey(pub), app, nil
@@ -212,9 +212,9 @@ func verifySKEd25519(blob, data, sig []byte) error {
 	if err != nil {
 		return err
 	}
-	r := &reader{b: sig}
-	typ, s, flags, counter := r.string(), r.string(), r.byte(), r.uint32()
-	if !r.done() || string(typ) != typeSKEd25519 || len(s) != ed25519.SignatureSize {
+	r := sshkey.NewReader(sig)
+	typ, s, flags, counter := r.String(), r.String(), r.Byte(), r.Uint32()
+	if !r.Done() || string(typ) != typeSKEd25519 || len(s) != ed25519.SignatureSize {
 		return errors.New("not an " + typeSKEd25519 + " signature")
 	}
 	if flags&flagUserPresent == 0 {

@@ -12,6 +12,7 @@ import (
 	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // yubikeyPQ gives the YubiKey name, plugged in alone, its post-quantum keys once each, on
@@ -38,12 +39,12 @@ func yubikeyPQ(name string) bool {
 		cli.Step("its post-quantum keys are in keys/" + keys.KindYubiKeyPQ + "/ and keys/" + keys.KindYubiKeyMLDSA44 + "/ already")
 		return false
 	case errPQ != nil && err44 == nil: // its sealing key went with the ssh-mldsa87-p384 key
-		cli.Warn("keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + " has no " + seal.CompositeType + " key next to it in keys/" +
+		cli.Warn("keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + " has no " + sshkey.CompositeType + " key next to it in keys/" +
 			keys.KindYubiKeyPQ + "/: nimble key remove " + keys.KindYubiKeyMLDSA44 + "/" + name + ", then again")
 		return false
 	case runtime.GOOS != "linux":
-		cli.Step("no post-quantum keys on the YubiKey: nimble makes them on Linux (" + seal.CompositeType + " and " +
-			seal.MLDSA44Ed25519Type + ", PIV through pcscd) — register the YubiKey there too")
+		cli.Step("no post-quantum keys on the YubiKey: nimble makes them on Linux (" + sshkey.CompositeType + " and " +
+			sshkey.MLDSA44Ed25519Type + ", PIV through pcscd) — register the YubiKey there too")
 		return false
 	case !seal.FIDO2Tools():
 		cli.Warn("no post-quantum keys on the YubiKey: they need the tools of libfido2 (nimble apply)")
@@ -78,30 +79,30 @@ func yubikeyPQ(name string) bool {
 			return false
 		}
 		cli.Say("added keys/" + keys.KindYubiKeyPQ + "/" + name + ".pub and its record " + name + ".yubikey (" +
-			seal.CompositeType + ": the ML-DSA-87 key, sealed for this YubiKey)")
+			sshkey.CompositeType + ": the ML-DSA-87 key, sealed for this YubiKey)")
 		pq, changed = keys.YubiKeyPQ{Name: name, Key: k}, true
 		hmac = func([]byte) ([]byte, error) { return bytes.Clone(secret), nil }
 	} else {
 		s, err := cli.Secret("The YubiKey's PIV PIN?")
 		if err != nil {
-			cli.Warn("no " + seal.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
+			cli.Warn("no " + sshkey.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
 			return false
 		}
 		pin = []byte(s)
 	}
 	cli.Step(fmt.Sprintf("post-quantum key on the YubiKey %d: %s, ML-DSA-44 + Ed25519 sealed for it with ML-KEM-1024 + P-384 (PIV slot 9d)",
-		y.Serial, seal.MLDSA44Ed25519Type))
+		y.Serial, sshkey.MLDSA44Ed25519Type))
 	k, err := y.CreateMLDSA44Ed25519(pq.Key, pin, hmac)
 	if err != nil {
-		cli.Warn("no " + seal.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
+		cli.Warn("no " + sshkey.MLDSA44Ed25519Type + " key on the YubiKey: " + err.Error())
 		return changed
 	}
 	if err := keys.SaveYubiKeyMLDSA44(name, k); err != nil {
-		cli.Warn(seal.MLDSA44Ed25519Type + " key: " + err.Error())
+		cli.Warn(sshkey.MLDSA44Ed25519Type + " key: " + err.Error())
 		return changed
 	}
 	cli.Say("added keys/" + keys.KindYubiKeyMLDSA44 + "/" + name + ".pub and its record " + name + ".yubikey (" +
-		seal.MLDSA44Ed25519Type + ": the ML-DSA-44 + Ed25519 key, sealed for this YubiKey)")
+		sshkey.MLDSA44Ed25519Type + ": the ML-DSA-44 + Ed25519 key, sealed for this YubiKey)")
 	return true
 }
 
@@ -118,7 +119,7 @@ func makeYubiKeyPQ(y *seal.YubiKeyPIV) (_ seal.YubiKeyPQ, pin, secret []byte, er
 		}
 	}()
 	cli.Step(fmt.Sprintf("post-quantum key on the YubiKey %d (firmware %s): %s, P-384 in PIV slot 9a, ML-DSA-87 sealed for it with ML-KEM-1024 + P-384 (PIV slot 9d)",
-		y.Serial, y.Version, seal.CompositeType))
+		y.Serial, y.Version, sshkey.CompositeType))
 	used, err := y.UsedSlots()
 	if err != nil {
 		return seal.YubiKeyPQ{}, nil, nil, err

@@ -11,7 +11,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
-	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // SSHClient gives this workstation the ssh that works with nimble's keys and the YubiKey
@@ -106,15 +106,15 @@ func identities() func(label string) []string {
 	accepts := map[string]bool{}
 	if len(keys.LocalPQs()) > 0 || len(keys.LocalMLDSA44s()) > 0 {
 		out := nimble.Output("ssh", "-G", "-F", "none", "nimble.invalid")
-		for _, typ := range []string{seal.CompositeType, seal.MLDSA44Ed25519Type} {
+		for _, typ := range []string{sshkey.CompositeType, sshkey.MLDSA44Ed25519Type} {
 			accepts[typ] = keys.Accepts(out, typ)
 		}
 	}
 	return func(label string) []string {
 		var out []string
 		for _, k := range []struct{ typ, path string }{
-			{seal.CompositeType, keys.PQPath(label)},
-			{seal.MLDSA44Ed25519Type, keys.MLDSA44Path(label)},
+			{sshkey.CompositeType, keys.PQPath(label)},
+			{sshkey.MLDSA44Ed25519Type, keys.MLDSA44Path(label)},
 		} {
 			if !accepts[k.typ] {
 				continue

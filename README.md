@@ -88,7 +88,7 @@ A Mac, or a machine with Debian 12 (bookworm) or newer or Ubuntu 24.04 or newer,
 
 ## Development
 
-Go, cobra, dependencies vendored, `CGO_ENABLED=0`. Commands are in `cmd/<name>/`, shared code in `pkg/`, the new-config-repo skeleton in `pkg/skeleton/`. `seal/` is the package that other programs import (sealed tokens, standard library only).
+Go, cobra, dependencies vendored, `CGO_ENABLED=0`. Commands are in `cmd/<name>/`, shared code in `pkg/`, the new-config-repo skeleton in `pkg/skeleton/`. `seal/` is the package that other programs import (sealed tokens, standard library only). `seal/sshkey/` holds the SSH wire format and the public keys and signatures of the two composite SSH key types, with no private keys, so that a program that only verifies, such as `nimble-sudo-confirm`, links only this code.
 
 ```bash
 go test ./... && go build -o ~/.local/bin/nimble .

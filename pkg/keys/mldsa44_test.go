@@ -12,6 +12,7 @@ import (
 
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // mldsa44Public is the public key of a new ssh-mldsa44-ed25519 key, as the records keep it.
@@ -51,7 +52,7 @@ func TestLocalMLDSA44(t *testing.T) {
 		t.Errorf("the sealed key: %v %v", info, err)
 	}
 	pub := Parse(readFile(t, MLDSA44Path("ssh")+".pub"))
-	if pub.Type != seal.MLDSA44Ed25519Type || pub.Comment != "mac-ssh" || pub.Key != base64.StdEncoding.EncodeToString(k.Blob()) {
+	if pub.Type != sshkey.MLDSA44Ed25519Type || pub.Comment != "mac-ssh" || pub.Key != base64.StdEncoding.EncodeToString(k.Blob()) {
 		t.Errorf("public key line %+v", pub)
 	}
 	l, err := LoadMLDSA44("ssh")
@@ -106,14 +107,14 @@ func TestYubiKeyMLDSA44Repo(t *testing.T) {
 	if ys := YubiKeyMLDSA44s(); len(ys) != 1 || ys[0].Name != "safe" {
 		t.Fatalf("YubiKeyMLDSA44s = %+v", ys)
 	}
-	line := seal.MLDSA44Ed25519Type + " " + base64.StdEncoding.EncodeToString(k.Blob()) + " yubikey-safe"
+	line := sshkey.MLDSA44Ed25519Type + " " + base64.StdEncoding.EncodeToString(k.Blob()) + " yubikey-safe"
 	for _, d := range []config.Domain{{Name: "home", Label: "ssh"}, {Name: "work", Label: "htl"}} {
 		pq := PostQuantum(d)
 		if len(pq) != 1 || pq[0].Kind != KindYubiKeyMLDSA44 || pq[0].Line() != line {
 			t.Errorf("domain %s: post-quantum %+v, want the YubiKey's key in every domain", d.Name, pq)
 		}
 	}
-	if !BackupHas([]string{seal.MLDSA44Ed25519Type}) || BackupHas([]string{seal.CompositeType}) {
+	if !BackupHas([]string{sshkey.MLDSA44Ed25519Type}) || BackupHas([]string{sshkey.CompositeType}) {
 		t.Error("BackupHas")
 	}
 }

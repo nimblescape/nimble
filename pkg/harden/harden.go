@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -346,14 +347,18 @@ func userPath(path string, data []byte, perm os.FileMode, uid, gid int) error {
 }
 
 // sudoConfirm installs the program that confirms sudo (package sudoconfirm): a root-owned
-// copy of this nimble at sudoconfirm.Path, which pam_exec starts under that name. Nothing is
-// built or downloaded on the host.
+// copy at sudoconfirm.Path of the program that came with this nimble, which pam_exec starts.
+// Nothing is built or downloaded on the host.
 func sudoConfirm() error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	want, err := os.ReadFile(self)
+	src := sudoconfirm.Beside(self)
+	want, err := os.ReadFile(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s is missing: every nimble release for Linux ships it next to nimble", src)
+	}
 	if err != nil {
 		return err
 	}

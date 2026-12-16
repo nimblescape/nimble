@@ -151,7 +151,7 @@ func ToHosts(args []string) error {
 		if err := SendConfig(h); err != nil { // what was changed there comes back first
 			return err
 		}
-		if err := cli.Wait("send nimble", func() error { return remote.SendBinary(h) }); err != nil {
+		if err := cli.Wait("send nimble", func() error { return remote.SendPrograms(h) }); err != nil {
 			return err
 		}
 		// Each step runs whatever the one before did: a tool that fails to install must not keep

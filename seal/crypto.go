@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The algorithms of version 1: HPKE (RFC 9180) with the KEM ML-KEM-1024 + P-384
@@ -42,10 +44,10 @@ var (
 	sealKDF = hpke.HKDFSHA512()
 )
 
-// The sizes of a recipient's public key and of enc (p384PointSize: composite.go).
+// The sizes of a recipient's public key and of enc.
 const (
-	PublicSize = mlkem.EncapsulationKeySize1024 + p384PointSize
-	EncSize    = mlkem.CiphertextSize1024 + p384PointSize
+	PublicSize = mlkem.EncapsulationKeySize1024 + sshkey.P384PointSize
+	EncSize    = mlkem.CiphertextSize1024 + sshkey.P384PointSize
 )
 
 var errWrongKey = errors.New("the key doesn't open this token")

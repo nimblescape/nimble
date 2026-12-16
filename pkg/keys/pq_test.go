@@ -17,6 +17,7 @@ import (
 
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // helperKey is a key as the enclave helper makes it, with software keys in place of the
@@ -88,7 +89,7 @@ func TestPostQuantumRepo(t *testing.T) {
 
 func TestAccepts(t *testing.T) {
 	sshdT := "port 22\npubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa87-p384,rsa-sha2-512\nkexalgorithms mlkem768x25519-sha256\n"
-	if !Accepts(sshdT, seal.CompositeType) {
+	if !Accepts(sshdT, sshkey.CompositeType) {
 		t.Error("the type is in the list")
 	}
 	for _, out := range []string{
@@ -96,11 +97,11 @@ func TestAccepts(t *testing.T) {
 		"hostkeyalgorithms ssh-mldsa87-p384\npubkeyacceptedalgorithms ssh-ed25519\n",
 		"",
 	} {
-		if Accepts(out, seal.CompositeType) {
+		if Accepts(out, sshkey.CompositeType) {
 			t.Errorf("accepted in %q", out)
 		}
 	}
-	if !Accepts("PubkeyAcceptedAlgorithms ssh-mldsa87-p384\n", seal.CompositeType) {
+	if !Accepts("PubkeyAcceptedAlgorithms ssh-mldsa87-p384\n", sshkey.CompositeType) {
 		t.Error("ssh -G and sshd -T print the keyword in lower case, but either case means it")
 	}
 }
@@ -123,7 +124,7 @@ func TestLocalPQ(t *testing.T) {
 		t.Errorf("handles: %v %v", info, err)
 	}
 	pub := Parse(readFile(t, PQPath("ssh")+".pub"))
-	if pub.Type != seal.CompositeType || pub.Comment != "mac-ssh" || pub.Key != base64.StdEncoding.EncodeToString(k.Public().Blob()) {
+	if pub.Type != sshkey.CompositeType || pub.Comment != "mac-ssh" || pub.Key != base64.StdEncoding.EncodeToString(k.Public().Blob()) {
 		t.Errorf("public key line %+v", pub)
 	}
 	l, err := LoadPQ("ssh")
@@ -182,7 +183,7 @@ func yubikeyPQ(t *testing.T) seal.YubiKeyPQ {
 func TestYubiKeyPQRepo(t *testing.T) {
 	repo := t.TempDir()
 	t.Setenv("NIMBLE_HOME", repo)
-	if BackupHas([]string{seal.CompositeType}) || len(YubiKeyPQs()) != 0 {
+	if BackupHas([]string{sshkey.CompositeType}) || len(YubiKeyPQs()) != 0 {
 		t.Fatal("an empty inventory has a YubiKey post-quantum key")
 	}
 	if _, err := LoadYubiKeyPQ("safe"); !errors.Is(err, os.ErrNotExist) {
@@ -205,10 +206,10 @@ func TestYubiKeyPQRepo(t *testing.T) {
 	if fi, err := os.Stat(YubiKeyPQPath("safe") + ".yubikey"); err != nil || fi.Mode().Perm() != 0o644 {
 		t.Fatalf("the record's mode: %v %v", fi, err)
 	}
-	if !BackupHas([]string{seal.CompositeType}) || len(YubiKeyPQs()) != 1 {
+	if !BackupHas([]string{sshkey.CompositeType}) || len(YubiKeyPQs()) != 1 {
 		t.Fatal("the saved key is not in the inventory")
 	}
-	line := seal.CompositeType + " " + base64.StdEncoding.EncodeToString(k.Public().Blob()) + " yubikey-safe"
+	line := sshkey.CompositeType + " " + base64.StdEncoding.EncodeToString(k.Public().Blob()) + " yubikey-safe"
 	for _, d := range []config.Domain{{Name: "home", Label: "ssh"}, {Name: "work", Label: "htl"}} {
 		pq := PostQuantum(d)
 		if len(pq) != 1 || pq[0].Kind != KindYubiKeyPQ || pq[0].Line() != line {

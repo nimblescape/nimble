@@ -4,16 +4,29 @@ version: 2
 project_name: nimble
 
 builds:
-  - main: .
+  - id: nimble
+    main: .
     binary: nimble
     env: [CGO_ENABLED=0]
     goos: [darwin, linux]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{ .Version }}"]
+  # The program that confirms sudo on Linux (pam_exec starts it as root). It ships next to
+  # nimble in the Linux archives and the Debian package.
+  - id: nimble-sudo-confirm
+    main: ./cmd/nimble-sudo-confirm
+    binary: nimble-sudo-confirm
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w"]
 
 archives:
-  - formats: [tar.gz]
+  - ids: [nimble, nimble-sudo-confirm]
+    allow_different_binary_count: true # only the Linux archives have nimble-sudo-confirm
+    formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files: [LICENSE]
 
@@ -21,7 +34,8 @@ checksum:
   name_template: checksums.txt
 
 nfpms:
-  - package_name: nimble
+  - ids: [nimble, nimble-sudo-confirm]
+    package_name: nimble
     vendor: nimblescape
     homepage: https://github.com/nimblescape/nimble
     maintainer: nimblescape

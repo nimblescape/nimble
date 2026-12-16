@@ -11,6 +11,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // On Linux, nimble agent in a terminal also signs with the post-quantum keys of the YubiKey
@@ -45,14 +46,14 @@ var yubikeySSHKeys = func() []yubikeySSHKey {
 func yubikeySSHKeysOf(pq []keys.YubiKeyPQ, pq44 []keys.YubiKeyMLDSA44) []yubikeySSHKey {
 	var out []yubikeySSHKey
 	for _, k := range pq {
-		out = append(out, yubikeySSHKey{name: k.Name, typ: seal.CompositeType, serial: k.Key.Serial, blob: k.Blob(),
+		out = append(out, yubikeySSHKey{name: k.Name, typ: sshkey.CompositeType, serial: k.Key.Serial, blob: k.Blob(),
 			pub: keys.YubiKeyPQPath(k.Name) + ".pub", touches: "then its FIDO2 PIN, and touch the YubiKey twice when it blinks",
 			sign: func(y *seal.YubiKeyPIV, pin, data []byte) ([]byte, error) {
 				return y.SignPQ(k.Key, pin, seal.SSHHMACSecret, data)
 			}})
 	}
 	for _, k := range pq44 {
-		out = append(out, yubikeySSHKey{name: k.Name, typ: seal.MLDSA44Ed25519Type, serial: k.Key.Serial, blob: k.Blob(),
+		out = append(out, yubikeySSHKey{name: k.Name, typ: sshkey.MLDSA44Ed25519Type, serial: k.Key.Serial, blob: k.Blob(),
 			pub: keys.YubiKeyMLDSA44Path(k.Name) + ".pub", touches: "then its FIDO2 PIN, and touch the YubiKey when it blinks",
 			sign: func(y *seal.YubiKeyPIV, pin, data []byte) ([]byte, error) {
 				return y.SignMLDSA44Ed25519(k.Key, pin, seal.SSHHMACSecret, data)

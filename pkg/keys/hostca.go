@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // An SSH host CA vouches for the host keys of a group of hosts with certificates (the
@@ -79,8 +79,8 @@ func ParseHostCA(line string) (HostCA, error) {
 	if err != nil {
 		return HostCA{}, errors.New("the CA key is not base64")
 	}
-	r := wire{b: blob}
-	if typ := r.string(); r.err != nil || string(typ) != ca.Type || strings.Contains(ca.Type, "-cert-") {
+	r := sshkey.NewReader(blob)
+	if typ := r.String(); r.Err() != nil || string(typ) != ca.Type || strings.Contains(ca.Type, "-cert-") {
 		return HostCA{}, fmt.Errorf("the CA key is no %s public key", ca.Type)
 	}
 	return ca, nil
@@ -229,35 +229,36 @@ func ParseHostCert(line string) (HostCert, error) {
 	if err != nil {
 		return HostCert{}, errors.New("the certificate is not base64")
 	}
-	r := wire{b: blob}
+	r := sshkey.NewReader(blob)
 	var c HostCert
-	if string(r.string()) != CertTypeEd25519 {
+	if string(r.String()) != CertTypeEd25519 {
 		return HostCert{}, errors.New("the certificate's type differs from its line")
 	}
-	r.string() // nonce
-	pk := r.string()
-	r.uint64() // serial
-	c.CertType = r.uint32()
-	c.KeyID = string(r.string())
-	principals := wire{b: r.string()}
-	c.ValidAfter, c.ValidBefore = r.uint64(), r.uint64()
-	r.string() // critical options
-	r.string() // extensions
-	r.string() // reserved
-	c.CAKey = r.string()
-	c.signed = blob[:len(blob)-len(r.b)]
-	c.sig = r.string()
-	if r.err != nil || len(r.b) != 0 || len(pk) != ed25519.PublicKeySize {
+	r.String() // nonce
+	pk := r.String()
+	r.Uint64() // serial
+	c.CertType = r.Uint32()
+	c.KeyID = string(r.String())
+	principals := sshkey.NewReader(r.String())
+	c.ValidAfter, c.ValidBefore = r.Uint64(), r.Uint64()
+	r.String() // critical options
+	r.String() // extensions
+	r.String() // reserved
+	c.CAKey = r.String()
+	c.signed = blob[:len(blob)-r.Len()]
+	c.sig = r.String()
+	if !r.Done() || len(pk) != ed25519.PublicKeySize {
 		return HostCert{}, errors.New("malformed certificate")
 	}
-	for len(principals.b) > 0 {
-		c.Principals = append(c.Principals, string(principals.string()))
+	// a read that fails consumes nothing, so the loop stops at the first error
+	for principals.Len() > 0 && principals.Err() == nil {
+		c.Principals = append(c.Principals, string(principals.String()))
 	}
-	if principals.err != nil {
+	if principals.Err() != nil {
 		return HostCert{}, errors.New("malformed principals in the certificate")
 	}
-	c.Key = sshString(nil, []byte("ssh-ed25519"))
-	c.Key = sshString(c.Key, pk)
+	c.Key = sshkey.AppendString(nil, []byte("ssh-ed25519"))
+	c.Key = sshkey.AppendString(c.Key, pk)
 	return c, nil
 }
 
@@ -271,12 +272,12 @@ func (c HostCert) SignedBy(ca HostCA) error {
 	if ca.Type != "ssh-ed25519" {
 		return fmt.Errorf("nimble can't check a signature of a %s CA", ca.Type)
 	}
-	k := wire{b: blob}
-	k.string()
-	pub := k.string()
-	s := wire{b: c.sig}
-	typ, sig := s.string(), s.string()
-	if k.err != nil || s.err != nil || len(pub) != ed25519.PublicKeySize || string(typ) != "ssh-ed25519" ||
+	k := sshkey.NewReader(blob)
+	k.String()
+	pub := k.String()
+	s := sshkey.NewReader(c.sig)
+	typ, sig := s.String(), s.String()
+	if k.Err() != nil || s.Err() != nil || len(pub) != ed25519.PublicKeySize || string(typ) != "ssh-ed25519" ||
 		!ed25519.Verify(ed25519.PublicKey(pub), c.signed, sig) {
 		return errors.New("its signature doesn't verify")
 	}
@@ -291,46 +292,4 @@ func (c HostCert) Valid(t time.Time) (bool, time.Time) {
 	}
 	now := uint64(max(t.Unix(), 0))
 	return now >= c.ValidAfter && (end.IsZero() || now < c.ValidBefore), end
-}
-
-// wire reads the ssh wire format; the first error sticks.
-type wire struct {
-	b   []byte
-	err error
-}
-
-func (w *wire) uint32() uint32 {
-	if w.err != nil || len(w.b) < 4 {
-		w.err = errors.New("short")
-		return 0
-	}
-	v := binary.BigEndian.Uint32(w.b)
-	w.b = w.b[4:]
-	return v
-}
-
-func (w *wire) uint64() uint64 {
-	if w.err != nil || len(w.b) < 8 {
-		w.err = errors.New("short")
-		return 0
-	}
-	v := binary.BigEndian.Uint64(w.b)
-	w.b = w.b[8:]
-	return v
-}
-
-func (w *wire) string() []byte {
-	n := w.uint32()
-	if w.err != nil || uint64(n) > uint64(len(w.b)) {
-		w.err = errors.New("short")
-		return nil
-	}
-	s := w.b[:n]
-	w.b = w.b[n:]
-	return s
-}
-
-func sshString(b, s []byte) []byte {
-	b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
-	return append(b, s...)
 }

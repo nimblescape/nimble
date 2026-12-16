@@ -394,7 +394,8 @@ func SudoConfirmProblem(pam string) string {
 }
 
 // sudoConfirmProgram says what is wrong with the program that confirms sudo ("" for
-// nothing): root must own it and its folder, and it must be this nimble.
+// nothing): root must own it and its folder, and it must be the program that came with this
+// nimble.
 func sudoConfirmProgram() string {
 	for _, p := range []string{filepath.Dir(sudoconfirm.Path), sudoconfirm.Path} {
 		if err := sudoconfirm.RootOwned(p); err != nil {
@@ -405,10 +406,10 @@ func sudoConfirmProgram() string {
 	if err != nil {
 		return err.Error()
 	}
-	want, err1 := os.ReadFile(self)
+	want, err1 := os.ReadFile(sudoconfirm.Beside(self))
 	have, err2 := os.ReadFile(sudoconfirm.Path)
 	if err1 != nil || err2 != nil || !bytes.Equal(want, have) {
-		return sudoconfirm.Path + " is not this nimble: nimble update"
+		return sudoconfirm.Path + " is not the program that came with this nimble: nimble update"
 	}
 	return ""
 }

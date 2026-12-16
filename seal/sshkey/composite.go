@@ -1,7 +1,6 @@
-package seal
+package sshkey
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -14,7 +13,8 @@ import (
 // A post-quantum ssh key is a composite key of type ssh-mldsa87-p384
 // (draft-ietf-sshm-composite-sigs-01): an ML-DSA-87 key and a P-384 ECDSA key, which both
 // sign every message. A forger needs both private keys. On a Mac, the ML-DSA-87 key is in
-// the Secure Enclave and the P-384 key is sealed for it (see the enclave helper).
+// the Secure Enclave and the P-384 key is sealed for it (see the enclave helper of package
+// seal).
 //
 // Wire formats, as in the draft and in OpenSSH:
 //
@@ -33,19 +33,22 @@ const CompositeType = "ssh-mldsa87-p384"
 const CompositeLabel = "COMPSIG-MLDSA87-ECDSA-P384-SHA512"
 
 const (
+	// P384PointSize is the size of an uncompressed P-384 point: 0x04 || x || y.
+	P384PointSize = 97
+	// P384ScalarSize is the size of a P-384 scalar, such as r or s of a signature.
+	P384ScalarSize = 48
+
 	compositePrefix   = "CompositeAlgorithmSignatures2025"
 	mldsa87PublicSize = 2592
 	mldsa87SigSize    = 4627
-	p384PointSize     = 97 // 0x04 || x || y
-	p384ScalarSize    = 48
 )
 
-// CompositeMessage is M' for the signed data: the prefix, the label, the context (empty in
-// ssh, so its length byte is 0) and SHA-512 of data.
-func CompositeMessage(data []byte) []byte { return compositeMessage(CompositeLabel, data) }
+// CompositeMessage is M' of an ssh-mldsa87-p384 signature of data (message).
+func CompositeMessage(data []byte) []byte { return message(CompositeLabel, data) }
 
-// compositeMessage is M' of the composite type with this label (draft-ietf-sshm-composite-sigs).
-func compositeMessage(label string, data []byte) []byte {
+// message is M' of the composite type with this label (draft-ietf-sshm-composite-sigs): the
+// prefix, the label, the context (empty in ssh, so its length byte is 0) and SHA-512 of data.
+func message(label string, data []byte) []byte {
 	h := sha512.Sum512(data)
 	m := make([]byte, 0, len(compositePrefix)+len(label)+1+len(h))
 	m = append(m, compositePrefix...)
@@ -62,40 +65,36 @@ type CompositeKey struct {
 
 // Blob is the ssh wire form of the key (what authorized_keys holds in base64).
 func (k CompositeKey) Blob() []byte {
-	var inner bytes.Buffer
-	inner.Write(k.MLDSA)
-	putString(&inner, k.P384)
-	var b bytes.Buffer
-	putString(&b, []byte(CompositeType))
-	putString(&b, inner.Bytes())
-	return b.Bytes()
+	inner := AppendString(append([]byte(nil), k.MLDSA...), k.P384)
+	return AppendString(AppendString(nil, []byte(CompositeType)), inner)
 }
 
 // ParseCompositeKey reads an ssh-mldsa87-p384 public key blob and checks both keys.
 func ParseCompositeKey(blob []byte) (CompositeKey, error) {
-	rd := &reader{b: blob}
-	typ, inner := rd.string(), rd.string()
-	if rd.err != nil || len(rd.b) != 0 || string(typ) != CompositeType || len(inner) < mldsa87PublicSize {
+	rd := NewReader(blob)
+	typ, inner := rd.String(), rd.String()
+	if !rd.Done() || string(typ) != CompositeType || len(inner) < mldsa87PublicSize {
 		return CompositeKey{}, errors.New("not an " + CompositeType + " public key")
 	}
-	in := &reader{b: inner[mldsa87PublicSize:]}
-	q := in.string()
-	if in.err != nil || len(in.b) != 0 {
+	in := NewReader(inner[mldsa87PublicSize:])
+	q := in.String()
+	if !in.Done() {
 		return CompositeKey{}, errors.New("malformed " + CompositeType + " public key")
 	}
 	k := CompositeKey{MLDSA: append([]byte(nil), inner[:mldsa87PublicSize]...), P384: append([]byte(nil), q...)}
-	if _, _, err := k.keys(); err != nil {
+	if _, _, err := k.Keys(); err != nil {
 		return CompositeKey{}, err
 	}
 	return k, nil
 }
 
-func (k CompositeKey) keys() (*mldsa.PublicKey, *ecdsa.PublicKey, error) {
+// Keys are the two keys of the composite key, each checked.
+func (k CompositeKey) Keys() (*mldsa.PublicKey, *ecdsa.PublicKey, error) {
 	pq, err := mldsa.NewPublicKey(mldsa.MLDSA87(), k.MLDSA)
 	if err != nil {
 		return nil, nil, fmt.Errorf("the ML-DSA-87 part of the key: %w", err)
 	}
-	if len(k.P384) != p384PointSize {
+	if len(k.P384) != P384PointSize {
 		return nil, nil, errors.New("the P-384 part of the key is not an uncompressed point")
 	}
 	ec, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), k.P384)
@@ -111,35 +110,31 @@ func CompositeSignature(mldsaSig, p384RS []byte) ([]byte, error) {
 	if len(mldsaSig) != mldsa87SigSize {
 		return nil, fmt.Errorf("an ML-DSA-87 signature has %d bytes, not %d", mldsa87SigSize, len(mldsaSig))
 	}
-	if len(p384RS) != 2*p384ScalarSize {
-		return nil, fmt.Errorf("a raw P-384 signature has %d bytes, not %d", 2*p384ScalarSize, len(p384RS))
+	if len(p384RS) != 2*P384ScalarSize {
+		return nil, fmt.Errorf("a raw P-384 signature has %d bytes, not %d", 2*P384ScalarSize, len(p384RS))
 	}
-	r := new(big.Int).SetBytes(p384RS[:p384ScalarSize])
-	s := new(big.Int).SetBytes(p384RS[p384ScalarSize:])
-	var inner bytes.Buffer
-	inner.Write(mldsaSig)
-	putString(&inner, mpint(r))
-	putString(&inner, mpint(s))
-	var b bytes.Buffer
-	putString(&b, []byte(CompositeType))
-	putString(&b, inner.Bytes())
-	return b.Bytes(), nil
+	r := new(big.Int).SetBytes(p384RS[:P384ScalarSize])
+	s := new(big.Int).SetBytes(p384RS[P384ScalarSize:])
+	inner := append([]byte(nil), mldsaSig...)
+	inner = AppendString(inner, mpint(r))
+	inner = AppendString(inner, mpint(s))
+	return AppendString(AppendString(nil, []byte(CompositeType)), inner), nil
 }
 
 // Verify checks an ssh-mldsa87-p384 signature blob of data: both parts must verify.
 func (k CompositeKey) Verify(data, sig []byte) error {
-	pq, ec, err := k.keys()
+	pq, ec, err := k.Keys()
 	if err != nil {
 		return err
 	}
-	rd := &reader{b: sig}
-	typ, inner := rd.string(), rd.string()
-	if rd.err != nil || len(rd.b) != 0 || string(typ) != CompositeType || len(inner) < mldsa87SigSize {
+	rd := NewReader(sig)
+	typ, inner := rd.String(), rd.String()
+	if !rd.Done() || string(typ) != CompositeType || len(inner) < mldsa87SigSize {
 		return errors.New("not an " + CompositeType + " signature")
 	}
-	in := &reader{b: inner[mldsa87SigSize:]}
-	r, s := in.string(), in.string()
-	if in.err != nil || len(in.b) != 0 || !canonicalMpint(r) || !canonicalMpint(s) {
+	in := NewReader(inner[mldsa87SigSize:])
+	r, s := in.String(), in.String()
+	if !in.Done() || !canonicalMpint(r) || !canonicalMpint(s) {
 		return errors.New("malformed " + CompositeType + " signature")
 	}
 	m := CompositeMessage(data)

@@ -7,14 +7,12 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 
 	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/cmd/push"
 	"github.com/nimblescape/nimble/cmd/root"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/nimble"
-	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
@@ -23,9 +21,6 @@ import (
 var version = "dev"
 
 func main() {
-	if filepath.Base(os.Args[0]) == sudoconfirm.Name { // pam_exec, for sudo: nothing else runs
-		os.Exit(sudoconfirm.Main())
-	}
 	nimble.SetupEnv()
 	nimble.Version = version
 	seal.HelperFolder = func() string { return nimble.CacheDir("enclave-helper") }

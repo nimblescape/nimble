@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/nimblescape/nimble/seal/internal/piv"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The ssh-mldsa44-ed25519 key of a YubiKey on Linux (mldsa44.go): Go makes it and signs with
@@ -36,18 +37,20 @@ type YubiKeyMLDSA44Ed25519 struct {
 }
 
 // Public is the key's ssh-mldsa44-ed25519 public key.
-func (k YubiKeyMLDSA44Ed25519) Public() MLDSA44Ed25519Key { return splitMLDSA44Ed25519(k.PublicKey) }
+func (k YubiKeyMLDSA44Ed25519) Public() sshkey.MLDSA44Ed25519Key {
+	return splitMLDSA44Ed25519(k.PublicKey)
+}
 
 // Blob is the key's ssh public key blob.
 func (k YubiKeyMLDSA44Ed25519) Blob() []byte { return k.Public().Blob() }
 
 // Check reports a record that nimble can't use.
 func (k YubiKeyMLDSA44Ed25519) Check() error {
-	if _, err := ParseMLDSA44Ed25519Key(k.Blob()); err != nil {
+	if _, err := sshkey.ParseMLDSA44Ed25519Key(k.Blob()); err != nil {
 		return err
 	}
-	if len(k.KEMPublic) != 1568 || len(k.SealerPublic) != p384PointSize || len(k.Sealed) != SealedYubiKeyMLDSA44Ed25519Size || len(k.Credential) == 0 {
-		return errors.New("an incomplete YubiKey " + MLDSA44Ed25519Type + " key")
+	if len(k.KEMPublic) != 1568 || len(k.SealerPublic) != sshkey.P384PointSize || len(k.Sealed) != SealedYubiKeyMLDSA44Ed25519Size || len(k.Credential) == 0 {
+		return errors.New("an incomplete YubiKey " + sshkey.MLDSA44Ed25519Type + " key")
 	}
 	if _, err := ecdh.P384().NewPublicKey(k.SealerPublic); err != nil {
 		return fmt.Errorf("the P-384 key of PIV slot 9d: %w", err)
@@ -87,7 +90,7 @@ func createYubiKeyMLDSA44(c *piv.Card, pq YubiKeyPQ, pin, hmac []byte) (YubiKeyM
 	}
 	defer clear(opened)
 	if !bytes.Equal(opened, key) {
-		return YubiKeyMLDSA44Ed25519{}, errors.New("the sealed " + MLDSA44Ed25519Type + " key does not open on the YubiKey")
+		return YubiKeyMLDSA44Ed25519{}, errors.New("the sealed " + sshkey.MLDSA44Ed25519Type + " key does not open on the YubiKey")
 	}
 	return k, k.Check()
 }

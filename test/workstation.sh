@@ -22,6 +22,7 @@ trap '[ -n "${KEEP:-}" ] || [ -z "$name" ] || docker stop "$name" >/dev/null 2>&
 platform=${PLATFORM:-linux/$(docker version --format '{{.Server.Arch}}')}
 arch=${platform#linux/}
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X main.version=workstation-test" -o "$work/nimble" .
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$work/nimble-sudo-confirm" ./cmd/nimble-sudo-confirm
 ssh-keygen -q -t ed25519 -N "" -C workstation-test -f "$work/key"
 
 root() { docker exec "$name" sh -c "$1"; }
@@ -43,6 +44,7 @@ for image in "${images[@]}"; do
   root 'echo "dev ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/90-test && chmod 440 /etc/sudoers.d/90-test'
   root 'mkdir -p /home/dev/.local/bin'
   docker cp "$work/nimble" "$name":/home/dev/.local/bin/nimble
+  docker cp "$work/nimble-sudo-confirm" "$name":/home/dev/.local/bin/nimble-sudo-confirm
   docker cp "$work/key" "$name":/home/dev/key
   docker cp "$work/key.pub" "$name":/home/dev/key.pub
   root 'chown -R dev:dev /home/dev && chmod 600 /home/dev/key'

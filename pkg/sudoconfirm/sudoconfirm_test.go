@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // testKey is a key with its private part: the agent side of the tests.
@@ -34,9 +35,9 @@ func newEd25519(t *testing.T) testKey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob := appendString(appendString(nil, []byte(typeEd25519)), pub)
+	blob := sshkey.AppendString(sshkey.AppendString(nil, []byte(typeEd25519)), pub)
 	return testKey{Key{typeEd25519, blob}, func(data []byte) []byte {
-		return appendString(appendString(nil, []byte(typeEd25519)), ed25519.Sign(priv, data))
+		return sshkey.AppendString(sshkey.AppendString(nil, []byte(typeEd25519)), ed25519.Sign(priv, data))
 	}}
 }
 
@@ -47,13 +48,13 @@ func newSKEd25519(t *testing.T, flags byte) testKey {
 		t.Fatal(err)
 	}
 	app := []byte("ssh:")
-	blob := appendString(appendString(appendString(nil, []byte(typeSKEd25519)), pub), app)
+	blob := sshkey.AppendString(sshkey.AppendString(sshkey.AppendString(nil, []byte(typeSKEd25519)), pub), app)
 	return testKey{Key{typeSKEd25519, blob}, func(data []byte) []byte {
 		appHash, dataHash := sha256.Sum256(app), sha256.Sum256(data)
 		msg := append(appHash[:], flags)
 		msg = binary.BigEndian.AppendUint32(msg, 7)
 		msg = append(msg, dataHash[:]...)
-		sig := appendString(appendString(nil, []byte(typeSKEd25519)), ed25519.Sign(priv, msg))
+		sig := sshkey.AppendString(sshkey.AppendString(nil, []byte(typeSKEd25519)), ed25519.Sign(priv, msg))
 		return binary.BigEndian.AppendUint32(append(sig, flags), 7)
 	}}
 }
@@ -89,10 +90,10 @@ func newMLDSA87P384(t *testing.T) testKey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub := seal.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}
+	pub := sshkey.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}
 	return testKey{Key{typeMLDSA87P384, pub.Blob()}, func(data []byte) []byte {
-		m := seal.CompositeMessage(data)
-		pqSig, err := pq.Sign(nil, m, &mldsa.Options{Context: seal.CompositeLabel})
+		m := sshkey.CompositeMessage(data)
+		pqSig, err := pq.Sign(nil, m, &mldsa.Options{Context: sshkey.CompositeLabel})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +105,7 @@ func newMLDSA87P384(t *testing.T) testKey {
 		rs := make([]byte, 96)
 		r.FillBytes(rs[:48])
 		s.FillBytes(rs[48:])
-		sig, err := seal.CompositeSignature(pqSig, rs)
+		sig, err := sshkey.CompositeSignature(pqSig, rs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +153,7 @@ func (a *fakeAgent) handle(c net.Conn) {
 			return
 		}
 		ans := a.reply(req)
-		if _, err := c.Write(appendString(nil, ans)); err != nil {
+		if _, err := c.Write(sshkey.AppendString(nil, ans)); err != nil {
 			return
 		}
 	}
@@ -168,17 +169,17 @@ func (a *fakeAgent) reply(req []byte) []byte {
 	case agentRequestIdentites:
 		ans := binary.BigEndian.AppendUint32([]byte{agentIdentitiesAnswer}, uint32(len(a.keys)))
 		for _, k := range a.keys {
-			ans = appendString(appendString(ans, k.key.Blob), []byte("comment"))
+			ans = sshkey.AppendString(sshkey.AppendString(ans, k.key.Blob), []byte("comment"))
 		}
 		return ans
 	case agentSignRequest:
-		r := &reader{b: req[1:]}
-		blob, data := r.string(), r.string()
+		r := sshkey.NewReader(req[1:])
+		blob, data := r.String(), r.String()
 		a.lastReq.Store(bytes.Clone(data))
 		for _, k := range a.keys {
 			if bytes.Equal(k.key.Blob, blob) {
 				a.signed.Add(1)
-				return appendString([]byte{agentSignResponse}, k.sign(data))
+				return sshkey.AppendString([]byte{agentSignResponse}, k.sign(data))
 			}
 		}
 	}
@@ -273,9 +274,9 @@ func TestSignedData(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := a.lastReq.Load().([]byte)
-	r := &reader{b: data[6:]}
-	ns, reserved, alg, hash := r.string(), r.string(), r.string(), r.string()
-	if string(data[:6]) != "SSHSIG" || !r.done() || string(ns) != Namespace || len(reserved) != 0 || string(alg) != "sha512" || len(hash) != 64 {
+	r := sshkey.NewReader(data[6:])
+	ns, reserved, alg, hash := r.String(), r.String(), r.String(), r.String()
+	if string(data[:6]) != "SSHSIG" || !r.Done() || string(ns) != Namespace || len(reserved) != 0 || string(alg) != "sha512" || len(hash) != 64 {
 		t.Fatalf("signed data %q", data)
 	}
 	if bytes.Equal(SignedData(make([]byte, 32), "swan", "debian"), SignedData(make([]byte, 32), "swan", "claude")) {

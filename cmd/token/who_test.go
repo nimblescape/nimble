@@ -3,12 +3,12 @@ package token
 import (
 	"bytes"
 	"crypto/hpke"
-	"encoding/binary"
 	"strings"
 	"testing"
 
 	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 func TestDescribeArgs(t *testing.T) {
@@ -70,11 +70,7 @@ func TestOriginOf(t *testing.T) {
 }
 
 // sshString encodes an ssh string.
-func sshString(b []byte) []byte {
-	var n [4]byte
-	binary.BigEndian.PutUint32(n[:], uint32(len(b)))
-	return append(n[:], b...)
-}
+func sshString(b []byte) []byte { return sshkey.AppendString(nil, b) }
 
 func TestSignRequest(t *testing.T) {
 	blob := []byte("a key blob")
