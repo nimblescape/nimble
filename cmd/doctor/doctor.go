@@ -138,8 +138,17 @@ func mac(r *cli.Report, c *config.Config) {
 		default:
 			r.Bad("daily key "+label, "none on this Mac — nimble key enclave")
 		}
-		if err == nil && len(keys.OldDailies(label)) > 0 {
-			r.Note("old daily key "+label, "kept for hosts that don't have the new one yet — after nimble update all: nimble key enclave retire [domain]")
+		if err == nil && len(keys.OldKeys(label)) > 0 {
+			r.Note("old keys "+label, "kept for hosts that don't have the new ones yet — after nimble update all: nimble key enclave retire [domain]")
+		}
+		if len(keys.AnyFinger(label)) > 0 {
+			r.Note("enclave keys "+label, "they open with any enrolled finger, also one added later — nimble key enclave renew [domain]")
+		}
+	}
+	for _, k := range seal.EnclaveKeys() {
+		if k.AnyFinger() {
+			r.Note("sealing key", "it opens with any enrolled finger, also one added later — nimble token key enclave renew")
+			break
 		}
 	}
 	backups := 0

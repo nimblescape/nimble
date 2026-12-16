@@ -26,6 +26,7 @@ type MLDSA44Ed25519HelperKey struct {
 	SealerKEMKey []byte `json:"sealerKemKey"`
 	Sealed       []byte `json:"sealedMldsa44Ed25519"`
 	PublicKey    []byte `json:"mldsa44Ed25519Public"` // the ML-DSA-44 public key, then the Ed25519 public key
+	KeyAccess
 }
 
 // Check reports an error for a key that the helper can't use.
@@ -67,7 +68,7 @@ func (h Helper) CreateMLDSA44Ed25519() (MLDSA44Ed25519HelperKey, error) {
 	if err := h.run(req, &answer, time.Minute); err != nil {
 		return MLDSA44Ed25519HelperKey{}, err
 	}
-	k := MLDSA44Ed25519HelperKey{SealerKey: answer.SealerKey, SealerKEMKey: answer.SealerKEMKey, Sealed: answer.Sealed, PublicKey: public}
+	k := MLDSA44Ed25519HelperKey{SealerKey: answer.SealerKey, SealerKEMKey: answer.SealerKEMKey, Sealed: answer.Sealed, PublicKey: public, KeyAccess: currentSet}
 	if err := k.Check(); err != nil {
 		return MLDSA44Ed25519HelperKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
 	}

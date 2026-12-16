@@ -64,34 +64,40 @@ func loadRecord[T checked](file string) (T, error) {
 	return k, nil
 }
 
-// LocalMLDSA44 is one of this Mac's ssh-mldsa44-ed25519 keys.
+// LocalMLDSA44 is one of this Mac's ssh-mldsa44-ed25519 keys: the one in use, or the old one
+// that a renewal keeps until every host has the new one (nimble key enclave renew).
 type LocalMLDSA44 struct {
 	Label string
+	Old   bool
 	Key   seal.MLDSA44Ed25519HelperKey
 }
+
+// Path is the key's file path without .pub or .enclave.
+func (l LocalMLDSA44) Path() string { return oldPath(MLDSA44Path(l.Label), l.Old) }
 
 // Blob is the key's ssh public key blob.
 func (l LocalMLDSA44) Blob() []byte { return l.Key.Blob() }
 
 // LoadMLDSA44 reads this Mac's ssh-mldsa44-ed25519 key for label. An error that matches
 // os.ErrNotExist means there is none.
-func LoadMLDSA44(label string) (LocalMLDSA44, error) {
-	k, err := loadRecord[seal.MLDSA44Ed25519HelperKey](MLDSA44Path(label) + ".enclave")
+func LoadMLDSA44(label string) (LocalMLDSA44, error) { return loadMLDSA44(label, false) }
+
+func loadMLDSA44(label string, old bool) (LocalMLDSA44, error) {
+	l := LocalMLDSA44{Label: label, Old: old}
+	k, err := loadRecord[seal.MLDSA44Ed25519HelperKey](l.Path() + ".enclave")
 	if err != nil {
 		return LocalMLDSA44{}, err
 	}
-	return LocalMLDSA44{Label: label, Key: k}, nil
+	l.Key = k
+	return l, nil
 }
 
-// LocalMLDSA44s lists this Mac's ssh-mldsa44-ed25519 keys, by label. Files it can't read are
-// left out.
+// LocalMLDSA44s lists this Mac's ssh-mldsa44-ed25519 keys by label, each in use one before its
+// old one. Files it can't read are left out.
 func LocalMLDSA44s() []LocalMLDSA44 {
-	files, _ := filepath.Glob(MLDSA44Path("*") + ".enclave")
-	sort.Strings(files)
 	var out []LocalMLDSA44
-	for _, f := range files {
-		label := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), filepath.Base(MLDSA44Path(""))), ".enclave")
-		if l, err := LoadMLDSA44(label); err == nil {
+	for _, f := range localLabels(MLDSA44Path("")) {
+		if l, err := loadMLDSA44(f.label, f.old); err == nil {
 			out = append(out, l)
 		}
 	}
@@ -111,7 +117,7 @@ func SaveMLDSA44(label string, k seal.MLDSA44Ed25519HelperKey, comment string) e
 // WriteMLDSA44Public (re)writes the public key line of a local ssh-mldsa44-ed25519 key, unless
 // the file already holds this key.
 func WriteMLDSA44Public(l LocalMLDSA44, comment string) error {
-	return writePublic(MLDSA44Path(l.Label)+".pub", seal.MLDSA44Ed25519Type, l.Blob(), comment)
+	return writePublic(l.Path()+".pub", seal.MLDSA44Ed25519Type, l.Blob(), comment)
 }
 
 // YubiKeyMLDSA44Path is the YubiKey name's ssh-mldsa44-ed25519 key in the inventory (without

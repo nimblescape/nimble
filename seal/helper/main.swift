@@ -14,6 +14,9 @@
 // curve of the Secure Enclave). It is opened inside this process, for one use. Only the
 // request sign-unseal gives it out: to the caller, for one signature of its own.
 //
+// Every use of a key asks for Touch ID, and only the fingers that were enrolled when the key
+// was made open it (see accessControl).
+//
 // nimble compiles this file on the Mac with swiftc and signs the result ad hoc. It needs
 // macOS 26 or later: the Secure Enclave keys for ML-DSA and ML-KEM came with it.
 //
@@ -125,11 +128,15 @@ struct Sealer {
     let ec: SecureEnclave.P256.KeyAgreement.PrivateKey
 }
 
-// Every use of a key asks for Touch ID. A key does not leave this Mac.
+// Every use of a key asks for Touch ID. A key does not leave this Mac. Only the fingers that
+// are enrolled in Touch ID when the key is made open it (.biometryCurrentSet): when a finger
+// is added or removed, the Secure Enclave refuses the key for good, and nimble makes a new
+// one (nimble key enclave renew, nimble token key enclave renew). There is no fallback to
+// the login password.
 func accessControl() throws -> SecAccessControl {
     var error: Unmanaged<CFError>?
     guard let control = SecAccessControlCreateWithFlags(
-        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryAny], &error)
+        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], &error)
     else {
         throw error?.takeRetainedValue() ?? Failure(message: "no access control for the key")
     }
@@ -188,9 +195,12 @@ func unseal(_ sealed: Data, with sealer: Sealer, _ data: Data) throws -> Data {
 }
 
 // authenticate asks for Touch ID once. The evaluated context authorizes each use of a key
-// after it, so one request asks once for all its keys.
+// after it, so one request asks once for all its keys. A finger placed on the sensor before
+// the request, for example to unlock the Mac, counts for nothing: the reuse time is 0, and
+// each run of the helper is a new process with a new context.
 func authenticate(_ reason: String) async throws -> LAContext {
     let auth = LAContext()
+    auth.touchIDAuthenticationAllowableReuseDuration = 0
     auth.localizedReason = reason
     _ = try await auth.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
     return auth

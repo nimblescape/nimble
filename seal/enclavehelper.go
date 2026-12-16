@@ -102,6 +102,26 @@ func checkSealed(sealerKEMKey, sealed []byte) error {
 	return nil
 }
 
+// AccessCurrentSet marks a key that the enclave helper made for the fingers that were
+// enrolled in Touch ID at that time (.biometryCurrentSet in helper/main.swift): when a finger
+// is added or removed, the Secure Enclave refuses the key for good. The helper that this
+// nimble builds makes only such keys.
+const AccessCurrentSet = "biometryCurrentSet"
+
+// KeyAccess records in a key file which fingers open the key: AccessCurrentSet, or empty for
+// a key that an older nimble made for any enrolled finger, also for a finger added later
+// (.biometryAny).
+type KeyAccess struct {
+	Access string `json:"access,omitempty"`
+}
+
+// AnyFinger reports whether an older nimble made the key for any enrolled finger. nimble key
+// enclave renew and nimble token key enclave renew replace such a key.
+func (a KeyAccess) AnyFinger() bool { return a.Access != AccessCurrentSet }
+
+// currentSet is the mark of a key that the helper of this nimble made.
+var currentSet = KeyAccess{Access: AccessCurrentSet}
+
 // HelperKey is a post-quantum ssh key of a Mac, as the enclave helper makes it. MLDSAKey,
 // SealerKey (P-256) and SealerKEMKey (ML-KEM-1024) are the Secure Enclave's encrypted handles
 // of its keys and work only on that Mac. SealedP384 opens only with both sealer keys. The
@@ -113,6 +133,7 @@ type HelperKey struct {
 	SealerKEMKey []byte `json:"sealerKemKey"`
 	SealedP384   []byte `json:"sealedP384"`
 	P384Public   []byte `json:"p384Public"`
+	KeyAccess
 }
 
 // Check reports ErrOldHelperKey for a key of an older nimble, which the helper can't use.
@@ -136,6 +157,7 @@ func (h Helper) Create() (HelperKey, error) {
 	if err := k.Check(); err != nil {
 		return HelperKey{}, errors.New("the helper made a key nimble can't use: the sealed P-384 key has the wrong form")
 	}
+	k.KeyAccess = currentSet
 	return k, nil
 }
 
@@ -234,6 +256,7 @@ type EnclaveSealKey struct {
 	SealerKEMKey []byte `json:"sealerKemKey"`
 	SealedP384   []byte `json:"sealedP384"`
 	P384Public   []byte `json:"p384Public"`
+	KeyAccess
 }
 
 // Public is the key's public part: the public key of its recipient.
@@ -255,6 +278,7 @@ func (h Helper) CreateSealKey() (EnclaveSealKey, error) {
 	if err := checkSealed(k.SealerKEMKey, k.SealedP384); err != nil {
 		return EnclaveSealKey{}, errors.New("the helper made a key nimble can't use: the sealed P-384 key has the wrong form")
 	}
+	k.KeyAccess = currentSet
 	return k, nil
 }
 

@@ -56,6 +56,34 @@ func newKey() *cobra.Command {
 		},
 	}
 
+	enclave.AddCommand(&cobra.Command{
+		Use: "renew", Short: "Replace this Mac's sealing key with a new one and seal the tokens for it", Args: cobra.NoArgs,
+		Long: heredoc.Doc(`
+			Make a new sealing key in the Secure Enclave of this Mac and register it under the
+			name of the old one, in keys/seal/enclave/<machine>.yaml. Then every token that
+			nimble token list shows is sealed again for the keys registered now: the old key
+			opens it, with one Touch ID for each token. Last, the old key's file goes from this
+			Mac, and with it the old key in the Secure Enclave.
+
+			A key that an older nimble made opens with any enrolled finger, also with one added
+			later. A new key opens only with the fingers enrolled when it is made: after a
+			finger is added or removed, a YubiKey opens the tokens, and this command makes the
+			Mac's key again (nimble token key yubikey registers a YubiKey).
+
+			If a token can't be sealed again, the old key stays on this Mac: run the command
+			again to finish. It then makes no other key.
+		`),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := seal.EnclaveSupported(); err != nil {
+				return err
+			}
+			if err := nimble.Editable(); err != nil {
+				return err
+			}
+			return renewEnclaveKey()
+		},
+	})
+
 	yubikey := &cobra.Command{
 		Use: "yubikey <name>", Short: "Register a YubiKey as a sealing key (FIDO2, PIN and touch)", Args: cobra.MaximumNArgs(1),
 		Long: heredoc.Doc(`
@@ -111,6 +139,9 @@ func newKeyList() *cobra.Command {
 							name = r.Name
 						}
 					}
+					if k.AnyFinger() {
+						name += cli.Yellow(" — opens with any enrolled finger, also one added later: nimble token key enclave renew")
+					}
 					fmt.Printf("  %s.enclave  %s\n", hex.EncodeToString(k.ID), name)
 				}
 			}
@@ -163,6 +194,90 @@ func enclaveKey() error {
 		cli.Step("seal the tokens for this Mac too: nimble token reseal (where a key opens them)")
 	}
 	return nil
+}
+
+// renewEnclaveKey replaces this Mac's sealing key: a new key under the old one's name, every
+// token sealed again for the registered keys, then the old key's file removed. While this Mac
+// still keeps a sealing key that is not registered, an earlier run stopped after its new key:
+// it finishes that run and makes no other key.
+func renewEnclaveKey() error {
+	rs, err := seal.Recipients()
+	if err != nil {
+		return err
+	}
+	var cur seal.Recipient
+	for _, r := range rs {
+		if seal.HasEnclaveKey(r) {
+			cur = r
+			break
+		}
+	}
+	if cur.Name == "" {
+		if msg, old := oldKeyHere(rs); old {
+			return errors.New(msg)
+		}
+		return errors.New("this Mac has no registered sealing key — nimble token key enclave")
+	}
+	stale := unregistered(rs)
+	if len(stale) == 0 {
+		cli.Step("create the new sealing key in the Secure Enclave (ML-KEM-1024, P-384 sealed by it, Touch ID with a finger enrolled now for every use)")
+		r, err := seal.NewEnclaveKey(cur.Name)
+		if err != nil {
+			return err
+		}
+		cli.Step("test the new key: open one test seal (Touch ID)")
+		if err := seal.Probe(r); err != nil {
+			if _, rmErr := seal.RemoveEnclaveKey(r); rmErr != nil {
+				cli.Warn("the new key's file stays: " + rmErr.Error())
+			}
+			return fmt.Errorf("the new sealing key failed its test, the old one stays: %w", err)
+		}
+		path := filepath.Join(seal.KeysDir(), cur.Name+".yaml")
+		if err := os.WriteFile(path, r.Marshal(), 0o644); err != nil {
+			return err
+		}
+		cli.Say("registered the new key as " + cur.Name + " → " + nimble.Tilde(path))
+		if err := nimble.Record("keys: renew seal/"+cur.Name, "keys"); err != nil {
+			return err
+		}
+		if rs, err = seal.Recipients(); err != nil {
+			return err
+		}
+		stale = unregistered(rs)
+	} else {
+		cli.Step("an earlier renewal registered the new key already: finishing it")
+	}
+	ts, err := seal.List()
+	if err != nil { // a token that can't be read may be sealed for the old key alone
+		return fmt.Errorf("%w — the old key stays on this Mac until every token can be read", err)
+	}
+	if _, err := resealTokens(ts, rs, false); err != nil {
+		return fmt.Errorf("%w — the old key stays on this Mac: nimble token key enclave renew again to finish", err)
+	}
+	for _, k := range stale {
+		path, err := seal.RemoveEnclaveKey(k.Recipient("old"))
+		if err != nil {
+			return err
+		}
+		cli.Say("removed the old key " + nimble.Tilde(path) + ", and with it its key in the Secure Enclave")
+	}
+	return nil
+}
+
+// unregistered are this Mac's sealing keys that are not registered: the old key that a
+// renewal keeps until every token is sealed for the new one.
+func unregistered(rs []seal.Recipient) []seal.EnclaveSealKey {
+	var out []seal.EnclaveSealKey
+	for _, k := range seal.EnclaveKeys() {
+		registered := false
+		for _, r := range rs {
+			registered = registered || (r.Kind == seal.KindEnclave && bytes.Equal(r.Handle, k.ID) && bytes.Equal(r.Public, k.Public()))
+		}
+		if !registered {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // oldKeyHere finds a registered sealing key whose file on this Mac an older nimble made: the
