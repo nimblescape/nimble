@@ -370,6 +370,18 @@ func SudoAllowed(out string) bool {
 	return strings.Contains(out, "may run the following commands")
 }
 
+// PamRsshProblem says what is wrong with pam_rssh in a PAM file of sudo ("" for nothing): it
+// needs an active line, before common-auth, so that the hardware key comes before the password.
+func PamRsshProblem(pam string) string {
+	switch rssh, common := PamLine(pam, "libpam_rssh.so"), PamLine(pam, "common-auth"); {
+	case rssh < 0:
+		return "has no active pam_rssh line"
+	case common >= 0 && rssh > common:
+		return "has pam_rssh after common-auth"
+	}
+	return ""
+}
+
 // PermitAll finds an auth line that lets authentication succeed on its own.
 func PermitAll(pam string) string {
 	for _, l := range nimble.Lines(pam) {
@@ -397,22 +409,22 @@ func nopasswdFiles() string {
 	return strings.Join(hits, "; ")
 }
 
-// sudoAudit checks the sudo part: pam_rssh first in /etc/pam.d/sudo, nothing letting
+// sudoAudit checks the sudo part: pam_rssh first in sudo's PAM files, nothing letting
 // authentication pass by itself, the root-owned sudo keys.
 func sudoAudit(admin string) []Finding {
 	var f []Finding
 	add := func(ok bool, name, detail string) { f = append(f, Finding{ok, name, detail}) }
-	// PAM: sudo asks pam_rssh first, and nothing lets authentication pass by itself
-	pam := nimble.ReadTrim("/etc/pam.d/sudo")
-	switch rssh, common := PamLine(pam, "libpam_rssh.so"), PamLine(pam, "common-auth"); {
-	case rssh < 0:
-		add(false, "PAM", "/etc/pam.d/sudo has no active pam_rssh line")
-	case common >= 0 && rssh > common:
-		add(false, "PAM", "pam_rssh comes after common-auth in /etc/pam.d/sudo")
-	default:
-		add(true, "PAM", "sudo: pam_rssh, then the password")
+	// PAM: sudo (also sudo -i) asks pam_rssh first, and nothing lets authentication pass by itself
+	sudoFiles := SudoPAMFiles()
+	for _, file := range sudoFiles {
+		if problem := PamRsshProblem(nimble.ReadTrim(file)); problem != "" {
+			add(false, "PAM", file+" "+problem)
+		}
 	}
-	for _, file := range []string{"/etc/pam.d/sudo", "/etc/pam.d/common-auth", "/etc/pam.d/sshd", "/etc/pam.d/su"} {
+	if !hasBad(f, "PAM") {
+		add(true, "PAM", "sudo: pam_rssh, then the password ("+strings.Join(sudoFiles, ", ")+")")
+	}
+	for _, file := range append(sudoFiles, "/etc/pam.d/common-auth", "/etc/pam.d/sshd", "/etc/pam.d/su") {
 		if l := PermitAll(nimble.ReadTrim(file)); l != "" {
 			add(false, "PAM", file+": "+l+" lets anyone authenticate")
 		}

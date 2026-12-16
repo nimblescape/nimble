@@ -443,7 +443,7 @@ In order:
 2. **pam_rssh**, the PAM module that confirms sudo through the forwarded SSH agent. nimble ships it: the Linux builds of nimble carry the module for their CPU (amd64 or arm64), and harden installs it next to `pam_unix.so` (e.g. `/usr/lib/x86_64-linux-gnu/security/libpam_rssh.so`), as a new file renamed into place, then checks that it loads. Nothing is built or downloaded on the host. `/usr/local/share/pam_rssh.version` records the version and the module's checksum. The modules are built from a pinned release and commit of pam_rssh on Debian 12 (see [nimble itself](#nimble-itself)), so they load on every supported release (Debian 12 and newer, Ubuntu 24.04 and newer). They link OpenSSL 3; on a release whose own OpenSSL is newer (Ubuntu 26.10 ships OpenSSL 4), harden installs the release's OpenSSL 3 package (`libssl3t64`), which the distribution keeps patched. Every harden run checks that the module loads.
 3. **sudo with the hardware key.**
    - `/etc/security/authorized_keys/<admin>.keys`: the trusted Ed25519 keys, root-owned, so the user can't add their own. pam_rssh has no ML-DSA, so Ed25519 is the highest standard it accepts (open point PQ-04).
-   - `/etc/pam.d/sudo`: `auth sufficient libpam_rssh.so auth_key_file=/etc/security/authorized_keys/${user}.keys` inserted before `@include common-auth`, so the hardware key comes first and the password is the fallback. The original is kept as `/etc/pam.d/sudo.before-nimble`.
+   - `/etc/pam.d/sudo` and, where the system has it, `/etc/pam.d/sudo-i`: `auth sufficient libpam_rssh.so auth_key_file=/etc/security/authorized_keys/${user}.keys` inserted before `@include common-auth`, so the hardware key comes first and the password is the fallback. Debian and Ubuntu authenticate `sudo -i` with `sudo-i` (sudo's `pam_login_service`), so without the line there, `sudo -i` always asks for the password. The original of each file is kept as `FILE.before-nimble`.
    - `/etc/sudoers.d/10-nimble`: `Defaults env_keep += "SSH_AUTH_SOCK"`, validated with `visudo` before it is put in place.
 4. **Only the admin may sudo.** Other members of group `sudo` are removed, except those in `sudoAllowed`.
 5. **NOPASSWD rules.** Active `NOPASSWD` rules in `/etc/sudoers` and `/etc/sudoers.d/*` skip authentication, so sudo would never ask for the hardware key. On a terminal, harden offers to comment each one out (`# disabled by nimble harden (skipped authentication): …`). The original file is backed up to `/var/backups/nimble/`, the change is written atomically and validated with `visudo -c`, and restored if validation fails. Rules whose user is a `sudoAllowed` account are left alone. A declined rule stays and the audit keeps reporting it.
@@ -478,7 +478,7 @@ Every harden run ends by checking the effective configuration, whatever wrote it
 | empty passwords | `/etc/shadow` | none |
 | root's authorized_keys | `/root/.ssh/authorized_keys` | absent |
 | sudo rights | `sudo -l -U <user>` (read in the C locale) for every login account (uid 1000–59999 with a login shell) | only the admin (and `sudoAllowed`) may sudo, the admin without NOPASSWD |
-| PAM | `/etc/pam.d/sudo`, `common-auth`, `sshd`, `su` | an active pam_rssh line before `common-auth`; no `auth sufficient pam_permit.so` |
+| PAM | `/etc/pam.d/sudo`, `sudo-i` (where it exists), `common-auth`, `sshd`, `su` | in `sudo` and `sudo-i`, an active pam_rssh line before `common-auth`; in all of them, no `auth sufficient pam_permit.so` |
 | sudo keys | `/etc/security/authorized_keys/<admin>.keys` | present, owned by root, not writable by others |
 | host certificate | only on a host whose `fqdn` a CA in `keys/hostca/` vouches for: the `HostCertificate` files of `sshd -T` | a certificate of the Ed25519 host key, a host certificate, signed by such a CA (its key and an Ed25519 signature that verifies), the `fqdn` among its principals, valid now and for 30 more days. nimble writes no `HostCertificate` itself |
 
@@ -785,7 +785,7 @@ Both take host names or `all`; they then run on the hosts over SSH.
 | `/usr/local/bin/nimble-shell`, `/usr/local/bin/nimble-apt-guard`, `/etc/apt/apt.conf.d/50nimble-zsh-guard` | Debian with zsh | the zsh launcher and guard |
 | `~/.ssh/authorized_keys` (managed block) | hosts | the trusted keys |
 | `/etc/ssh/sshd_config.d/10-nimble.conf` | hosts | sshd hardening |
-| `/etc/security/authorized_keys/<admin>.keys`, `/etc/pam.d/sudo` (original kept as `sudo.before-nimble`), `/etc/sudoers.d/10-nimble` | hosts | sudo with the hardware key |
+| `/etc/security/authorized_keys/<admin>.keys`, `/etc/pam.d/sudo` and `/etc/pam.d/sudo-i` (originals kept as `.before-nimble`), `/etc/sudoers.d/10-nimble` | hosts | sudo with the hardware key |
 | `<module dir>/libpam_rssh.so`, `/usr/local/share/pam_rssh.version` | hosts | pam_rssh, as shipped with nimble |
 | `/var/backups/nimble/` | hosts | sudoers files before NOPASSWD rules were commented out, root's removed `authorized_keys` |
 | `/etc/ssh/sshd_config.d/90-nimble-deny-claude.conf`, `/etc/systemd/system/claude-*.service`, `/home/claude/` | hosts with the Claude service | the Claude Code server |
