@@ -459,7 +459,12 @@ In order:
 
 ### harden: sudo
 
-For a host someone else manages, `harden: sudo` in its host file limits hardening to sudo with the hardware key: pam_rssh, the sudo key file, the PAM line and the sudoers snippet, then the matching part of the audit. SSH, root, authorized_keys and other accounts stay as they are.
+For a host someone else manages, `harden: sudo` in its host file limits hardening to two parts:
+
+- **The user's own login keys.** nimble keeps its block of `~/.ssh/authorized_keys` up to date, as on other hosts. So a renewed daily key reaches the host before nimble removes the old key. Lines outside the block stay.
+- **sudo with the hardware key.** pam_rssh, the sudo key file, the PAM line and the sudoers snippet.
+
+Then the matching part of the audit runs. sshd, root and other accounts stay as they are.
 
 ### The audit
 
@@ -499,7 +504,7 @@ The `sudo` level checks only the admin's sudo rights (no NOPASSWD), PAM and the 
 - **Renewing a YubiKey: `nimble key yubikey renew <name> [--handover 30d]`.** The registered YubiKey `<name>`, plugged in alone, gets a new resident key next to its old one. The new key uses an application of its own, `ssh:nimble-backup-<date>-<time>`, so it doesn't replace the old credential. Its public key replaces `keys/yubikey/<name>.pub`, and the handover starts. nimble first checks that the plugged-in YubiKey is `<name>`. When every host has the new key, `nimble key yubikey retire <name>` deletes the old key from it. The earlier flags `--renew` and `--drop-old` still work, hidden, with a note naming the subcommand. `renew` and `retire` can't be a domain's or a YubiKey's name.
 - **Reaching the hosts with a YubiKey: `--yubikey`.** On a new workstation, or when the daily key is lost, add `--yubikey` to a command (`nimble update all --yubikey`). nimble reads the handles of the nimble keys from the plugged-in YubiKey (asking for its PIN), checks that one is a registered backup, and runs every ssh of that command with them: the registered key first, then any older one it still carries during a handover, since hosts not updated yet trust only that. ssh asks for the PIN and a touch for each host; sudo there asks for the admin's password, because the forwarded agent holds no trusted key. The generated ssh config itself offers only the daily key.
 - **`nimble key remove <name>`** deletes the public key, forgets a handover of it, and commits. It refuses to remove the last key a domain trusts.
-- **Which keys a host trusts**: every YubiKey, plus every daily key (from any workstation) whose label equals its domain's label. `nimble update all` rolls key changes out to the hosts' `authorized_keys` and sudo key files (on `harden: sudo` hosts, the sudo key file only).
+- **Which keys a host trusts**: every YubiKey, plus every daily key (from any workstation) whose label equals its domain's label. `nimble update all` rolls key changes out to the hosts' `authorized_keys` and sudo key files, also on `harden: sudo` hosts.
 - **`nimble key list`** shows the keys per domain, the YubiKey backups, this Mac's daily keys and post-quantum keys (each in use, and the old ones of a handover, with a note on a key that any enrolled finger opens), the P-256 keys of its Secure Enclave, and the handovers in progress with the hosts still waiting.
 - **Domains**: `nimble domain create <name> [--label L]` adds one (the label defaults to the name, with `_` for `-`: a label has no `-`, because it ends the file name `keys/enclave/<machine>-<label>.pub`). Domains that share a label trust the same daily keys; a label of its own separates them.
 
