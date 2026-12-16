@@ -358,6 +358,35 @@ func TestDisableNopasswd(t *testing.T) {
 	}
 }
 
+// Debian 13's /etc/pam.d/sudo-i (sudo 1.9.16p2), the PAM file of sudo -i.
+const debianSudoI = "#%PAM-1.0\n\n# Set up user limits from /etc/security/limits.conf.\nsession    required   pam_limits.so\n\n@include common-auth\n@include common-account\n@include common-session"
+
+func TestWithPamRssh(t *testing.T) {
+	out, changed, err := WithPamRssh(debianSudoI, "/etc/security/authorized_keys")
+	if err != nil || !changed {
+		t.Fatalf("sudo-i: changed %v, err %v", changed, err)
+	}
+	line := "auth sufficient libpam_rssh.so auth_key_file=/etc/security/authorized_keys/${user}.keys"
+	if PamLine(out, line) != 5 || PamLine(out, "@include common-auth") != 6 {
+		t.Fatalf("pam_rssh must come right before common-auth:\n%s", out)
+	}
+	if p := PamRsshProblem(out); p != "" {
+		t.Errorf("the result has a problem: %s", p)
+	}
+	if again, changed, _ := WithPamRssh(out, "/etc/security/authorized_keys"); changed || again != out {
+		t.Error("a file with the line must stay as it is")
+	}
+	if _, _, err := WithPamRssh("#%PAM-1.0\nauth required pam_unix.so", "/k"); err == nil {
+		t.Error("a file without @include common-auth must fail")
+	}
+	if PamRsshProblem(debianSudoI) == "" {
+		t.Error("sudo-i without pam_rssh must be a problem")
+	}
+	if PamRsshProblem("@include common-auth\nauth sufficient libpam_rssh.so x") == "" {
+		t.Error("pam_rssh after common-auth must be a problem")
+	}
+}
+
 func TestPamLine(t *testing.T) {
 	pam := "#%PAM-1.0\n# auth sufficient libpam_rssh.so off\n@include common-auth\nauth sufficient libpam_rssh.so x\n"
 	if PamLine(pam, "libpam_rssh.so") != 3 {

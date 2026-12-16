@@ -124,7 +124,9 @@ for image in "${images[@]}"; do
   # 2. the module: sudo through the agent (no password), the password without it, nothing else
   # (not sudo -n: it gives up before PAM is asked)
   user 'eval "$(ssh-agent -s)" >/dev/null && ssh-add -q ~/key && sudo -k && sudo true </dev/null; rc=$?; ssh-agent -k >/dev/null; exit $rc' || fail "sudo with the key in the agent"
-  ok "sudo confirmed through the SSH agent (pam_rssh)"
+  # sudo -i: Debian and Ubuntu authenticate it with /etc/pam.d/sudo-i, not /etc/pam.d/sudo
+  user 'eval "$(ssh-agent -s)" >/dev/null && ssh-add -q ~/key && sudo -k && sudo -i true </dev/null; rc=$?; ssh-agent -k >/dev/null; exit $rc' || fail "sudo -i with the key in the agent"
+  ok "sudo and sudo -i confirmed through the SSH agent (pam_rssh)"
   user 'sudo -k; sudo true </dev/null 2>/dev/null' && fail "sudo without agent and password succeeded"
   user 'sudo -k; echo host-test-password | sudo -S -p "" true 2>/dev/null' || fail "sudo with the password"
   ok "sudo falls back to the password, and to nothing else"

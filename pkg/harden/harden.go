@@ -33,12 +33,14 @@ import (
 )
 
 const (
-	sudoKeysDir = "/etc/security/authorized_keys"         // root-owned: the user can't add sudo keys
-	pamMarker   = "/usr/local/share/pam_rssh.version"     // "<version> <sha256 of the module>"
-	sshdConf    = "/etc/ssh/sshd_config.d/10-nimble.conf" // before 50-cloud-init.conf; first value wins
-	sudoersConf = "/etc/sudoers.d/10-nimble"
-	blockBegin  = "# >>> nimble keys (managed by nimble harden) >>>"
-	blockEnd    = "# <<< nimble keys <<<"
+	sudoKeysDir  = "/etc/security/authorized_keys"         // root-owned: the user can't add sudo keys
+	pamMarker    = "/usr/local/share/pam_rssh.version"     // "<version> <sha256 of the module>"
+	sshdConf     = "/etc/ssh/sshd_config.d/10-nimble.conf" // before 50-cloud-init.conf; first value wins
+	sudoersConf  = "/etc/sudoers.d/10-nimble"
+	sudoPAM      = "/etc/pam.d/sudo"
+	sudoLoginPAM = "/etc/pam.d/sudo-i" // sudo -i (sudo's pam_login_service on Debian and Ubuntu)
+	blockBegin   = "# >>> nimble keys (managed by nimble harden) >>>"
+	blockEnd     = "# <<< nimble keys <<<"
 )
 
 // Run hardens this host for the given user. as is the host's name in the inventory (""
@@ -430,7 +432,54 @@ func sudo(userName string, keys, allowed []string) error {
 	return sudoOnlyAdmin(userName, allowed)
 }
 
-// sudoKeys: the root-owned sudo keys, pam_rssh in /etc/pam.d/sudo, the agent socket for sudo.
+// SudoPAMFiles are the PAM files that sudo authenticates with: /etc/pam.d/sudo, and
+// /etc/pam.d/sudo-i where the system has it. Debian and Ubuntu ship sudo-i for `sudo -i`
+// (sudo's pam_login_service), so a login shell through sudo doesn't read /etc/pam.d/sudo.
+func SudoPAMFiles() []string {
+	files := []string{sudoPAM}
+	if nimble.Exists(sudoLoginPAM) {
+		files = append(files, sudoLoginPAM)
+	}
+	return files
+}
+
+// pamRsshLine puts the pam_rssh line into a PAM file of sudo, before its normal password check
+// (`sufficient`: an agent signature is enough, else the password). The file's original is kept
+// as FILE.before-nimble, from the first change.
+func pamRsshLine(file string) error {
+	pam := nimble.ReadTrim(file)
+	next, changed, err := WithPamRssh(pam, sudoKeysDir)
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if !changed {
+		return nil
+	}
+	cli.Say("sudo: confirmed with a hardware key through the forwarded agent (pam_rssh) → " + file)
+	if !nimble.Exists(file + ".before-nimble") {
+		_ = os.WriteFile(file+".before-nimble", []byte(pam+"\n"), 0o644)
+	}
+	return replaceFile(file, []byte(next+"\n"), 0o644)
+}
+
+// WithPamRssh is a PAM file of sudo with the pam_rssh line before its `@include common-auth`
+// line, the sudo keys in keyDir; changed is false when the file has an active pam_rssh line
+// already.
+func WithPamRssh(pam, keyDir string) (out string, changed bool, err error) {
+	if PamLine(pam, "libpam_rssh.so") >= 0 {
+		return pam, false, nil
+	}
+	at := PamLine(pam, "@include common-auth")
+	if at < 0 {
+		return "", false, errors.New("no @include common-auth line")
+	}
+	line := "auth sufficient libpam_rssh.so auth_key_file=" + keyDir + "/${user}.keys"
+	lines := strings.Split(pam, "\n")
+	lines = append(lines[:at], append([]string{line}, lines[at:]...)...)
+	return strings.Join(lines, "\n"), true, nil
+}
+
+// sudoKeys: the root-owned sudo keys, pam_rssh in sudo's PAM files, the agent socket for sudo.
 func sudoKeys(userName string, keys []string) error {
 	if err := os.MkdirAll(sudoKeysDir, 0o755); err != nil {
 		return err
@@ -444,21 +493,8 @@ func sudoKeys(userName string, keys []string) error {
 		}
 	}
 
-	pam := nimble.ReadTrim("/etc/pam.d/sudo")
-	if PamLine(pam, "libpam_rssh.so") < 0 {
-		// `sufficient` before the normal password check: agent signature → done, else the password
-		line := "auth sufficient libpam_rssh.so auth_key_file=" + sudoKeysDir + "/${user}.keys"
-		at := PamLine(pam, "@include common-auth")
-		if at < 0 {
-			return errors.New("/etc/pam.d/sudo has no @include common-auth line")
-		}
-		cli.Say("sudo: confirmed with a hardware key through the forwarded agent (pam_rssh)")
-		if !nimble.Exists("/etc/pam.d/sudo.before-nimble") { // the original, from the first change
-			_ = os.WriteFile("/etc/pam.d/sudo.before-nimble", []byte(pam+"\n"), 0o644)
-		}
-		lines := strings.Split(pam, "\n")
-		lines = append(lines[:at], append([]string{line}, lines[at:]...)...)
-		if err := replaceFile("/etc/pam.d/sudo", []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	for _, file := range SudoPAMFiles() {
+		if err := pamRsshLine(file); err != nil {
 			return err
 		}
 	}

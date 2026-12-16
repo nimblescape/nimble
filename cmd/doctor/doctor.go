@@ -265,17 +265,24 @@ func debian(r *cli.Report) {
 	}
 }
 
-// pamRssh checks that the module is installed and sudo's PAM file has an active line for it.
+// pamRssh checks that the module is installed and sudo's PAM files (also the one of sudo -i)
+// have an active line for it.
 func pamRssh(r *cli.Report) {
 	mods, _ := filepath.Glob("/usr/lib/*/security/libpam_rssh.so")
 	if len(mods) == 0 {
 		mods, _ = filepath.Glob("/lib/*/security/libpam_rssh.so")
 	}
-	if len(mods) > 0 && harden.PamLine(nimble.ReadTrim("/etc/pam.d/sudo"), "libpam_rssh.so") >= 0 {
-		r.OK("sudo with hardware key", "pam_rssh enabled")
-	} else {
+	if len(mods) == 0 {
 		r.Bad("sudo with hardware key", "not set up — nimble init")
+		return
 	}
+	for _, file := range harden.SudoPAMFiles() {
+		if harden.PamLine(nimble.ReadTrim(file), "libpam_rssh.so") < 0 {
+			r.Bad("sudo with hardware key", file+" has no pam_rssh line — nimble update")
+			return
+		}
+	}
+	r.OK("sudo with hardware key", "pam_rssh enabled")
 }
 
 // debianSudo checks a host hardened at level sudo: only sudo with the hardware key.
