@@ -33,10 +33,12 @@ ok() { echo "  ok  $1"; }
 for image in "${images[@]}"; do
   name=nimble-workstation-test-$(printf '%s-%s' "$image" "$arch" | tr -c 'a-zA-Z0-9' '-')
   echo "=== $image ($platform)"
-  docker run -d --rm --platform "$platform" --hostname ws --name "$name" "$image" sleep 3600 >/dev/null
+  # SYS_PTRACE: nimble-sudo-confirm reads the environment of sudo, a setuid process, which
+  # needs this capability of root (a normal host's root has it, Docker leaves it out)
+  docker run -d --rm --cap-add SYS_PTRACE --platform "$platform" --hostname ws --name "$name" "$image" sleep 3600 >/dev/null
   # a fresh install: sudo and an ssh server, nothing of nimble's
   root 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo openssh-server >/dev/null 2>&1' || fail "apt"
-  root 'useradd -m -s /bin/bash dev && echo "dev:workstation-test-password" | chpasswd && usermod -aG sudo dev && mkdir -p /run/sshd && ssh-keygen -A >/dev/null'
+  root 'useradd -m -s /bin/bash dev && echo "dev:workstation-test-password" | chpasswd && usermod -aG sudo dev && mkdir -p -m 755 /run/sshd && chmod 755 /run/sshd && ssh-keygen -A >/dev/null'
   # until it is hardened, sudo doesn't ask (the test has no terminal to type a password in)
   root 'echo "dev ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/90-test && chmod 440 /etc/sudoers.d/90-test'
   root 'mkdir -p /home/dev/.local/bin'
@@ -79,7 +81,7 @@ for image in "${images[@]}"; do
   user 'mkdir -p ~/.nimble/keys/yubikey && cp ~/key.pub ~/.nimble/keys/yubikey/test.pub && git -C ~/.nimble add keys && git -C ~/.nimble commit -qm "keys: test"'
   root '/home/dev/.local/bin/nimble harden --user dev --as ws' </dev/null >"$work/harden.log" 2>&1 || { cat "$work/harden.log"; fail "harden"; }
   grep -q "All good." "$work/harden.log" || { cat "$work/harden.log"; fail "the audit found problems"; }
-  root 'test -f /etc/ssh/sshd_config.d/10-nimble.conf && grep -q "^auth sufficient libpam_rssh.so" /etc/pam.d/sudo && test -f /etc/security/authorized_keys/dev.keys' ||
+  root 'test -f /etc/ssh/sshd_config.d/10-nimble.conf && grep -q "^auth sufficient pam_exec.so .*/nimble-sudo-confirm$" /etc/pam.d/sudo && test -f /etc/security/authorized_keys/dev.keys' ||
     fail "a hardening file is missing"
   ok "harden: the audit passes"
 

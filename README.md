@@ -102,7 +102,7 @@ test/host.sh
 test/workstation.sh
 ```
 
-`test/host.sh` sets a host up in Debian and Ubuntu containers and checks the hardening, sudo with the shipped pam_rssh module and the commands that run under sudo. `test/workstation.sh` makes a Debian or Ubuntu container the first workstation (`init --new`, `host create`, the ssh config) and hardens it. Both need Docker and default to the oldest supported releases; pass images to test others (`test/images.sh` lists every supported release). The pam_rssh modules in `pkg/harden/module/` come from `build/pam_rssh/`.
+`test/host.sh` sets a host up in Debian and Ubuntu containers and checks the hardening, sudo confirmed through an SSH agent by nimble-sudo-confirm and the commands that run under sudo. `test/workstation.sh` makes a Debian or Ubuntu container the first workstation (`init --new`, `host create`, the ssh config) and hardens it. Both need Docker and default to the oldest supported releases; pass images to test others (`test/images.sh` lists every supported release).
 
 With `export NIMBLE_SRC="$HOME/<path to this checkout>"` in `~/.nimble/local.sh`, `nimble upgrade` and every `nimble update` rebuild nimble from the checkout, and hosts get a Linux build of it instead of the release. Tagging `vX.Y.Z` builds the release (macOS and Linux binaries, Debian packages, checksums) with GoReleaser.
 

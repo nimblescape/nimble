@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Host test: sets a Debian or Ubuntu host up the way a workstation does and checks the
 # result, in a throwaway Docker container per system. It runs what the unit tests can't:
-# apply and the full hardening as root, the pam_rssh module nimble ships (sudo confirmed
-# through an SSH agent, the password as fallback), the audit, and the commands that run
-# under sudo.
+# apply and the full hardening as root, nimble-sudo-confirm through pam_exec (sudo confirmed
+# through an SSH agent, the password as fallback, every form of sudo, another user's agent
+# refused), the audit, and the commands that run under sudo.
 #
 #   test/host.sh [image…]      default: debian:12 ubuntu:24.04 (test/images.sh lists them all)
 #   PLATFORM=linux/amd64 test/host.sh ubuntu:26.04     another CPU (emulated)
 #
-# Needs Docker and Go. A software key stands in for the hardware key.
+# Needs Docker and Go. Software keys stand in for the hardware keys: an Ed25519 key in
+# OpenSSH's ssh-agent, and the post-quantum keys of a Mac in test/agent.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 images=("$@")
@@ -21,6 +22,7 @@ trap '[ -n "${KEEP:-}" ] || [ -z "$name" ] || docker stop "$name" >/dev/null 2>&
 platform=${PLATFORM:-linux/$(docker version --format '{{.Server.Arch}}')}
 arch=${platform#linux/}
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X main.version=host-test" -o "$work/nimble" .
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/agent" ./test/agent
 ssh-keygen -q -t ed25519 -N "" -C host-test -f "$work/key"
 
 # the snapshot a workstation would send for the host "devbox"
@@ -29,8 +31,6 @@ mkdir -p "$snap"/{hosts,templates,toolchain,keys/yubikey,keys/pq,keys/mldsa44-ed
 cp -R pkg/skeleton/files/shell "$snap/shell"
 cp pkg/skeleton/files/toolchain/pins.yaml "$snap/toolchain/"
 cp "$work/key.pub" "$snap/keys/yubikey/test.pub"
-cp seal/testdata/composite/openssh.pub "$snap/keys/pq/mac-ssh.pub" # post-quantum keys (their private halves are gone)
-cp seal/testdata/mldsa44-ed25519/openssh.pub "$snap/keys/mldsa44-ed25519/mac-ssh.pub"
 printf 'address: devbox.example.com\nuser: debian\ntools: []\nservices:\n  - service: claude\n    repo: owner/app\n    state: enabled\n' >"$snap/hosts/devbox.yaml"
 printf 'description: no tools\ntools: []\n' >"$snap/templates/plain.yaml"
 printf 'format: 2\ndefaultTemplate: plain\ndomains:\n  main:\n    label: ssh\nlinks: []\n' >"$snap/nimble.yaml"
@@ -39,19 +39,25 @@ mkdir -p "$snap/.sent/hosts" && cp "$snap/hosts/devbox.yaml" "$snap/.sent/hosts/
 
 root() { docker exec "$name" sh -c "$1"; }
 user() { docker exec "$name" su - debian -c "$1"; }
+# pq: debian runs a command with test/agent, which holds the post-quantum keys of the Mac
+pq() { user 'export SSH_AUTH_SOCK=~/.agent/sock; '"$1"; }
+signs() { root 'grep -c "^sign ssh-mldsa87-p384$" /home/debian/.agent/log || true'; }
 fail() { echo "FAIL ($image): $1" >&2; exit 1; }
 ok() { echo "  ok  $1"; }
 
 for image in "${images[@]}"; do
   name=nimble-host-test-$(printf '%s-%s' "$image" "$arch" | tr -c 'a-zA-Z0-9' '-')
   echo "=== $image ($platform)"
-  docker run -d --rm --platform "$platform" --name "$name" "$image" sleep 3600 >/dev/null
+  # SYS_PTRACE: nimble-sudo-confirm reads the environment of sudo, a setuid process, which
+  # needs this capability of root (a normal host's root has it, Docker leaves it out)
+  docker run -d --rm --cap-add SYS_PTRACE --platform "$platform" --name "$name" "$image" sleep 3600 >/dev/null
   root 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo openssh-server openssh-client git ca-certificates >/dev/null 2>&1' || fail "apt"
   root 'id debian >/dev/null 2>&1 || useradd -m -s /bin/bash debian; echo "debian:host-test-password" | chpasswd; usermod -aG sudo debian; useradd -m -s /bin/bash other; usermod -aG sudo other; mkdir -p -m 755 /run/sshd; chmod 755 /run/sshd; ssh-keygen -A >/dev/null'
   root 'mkdir -p /home/debian/.local/bin /home/debian/.nimble'
   docker cp "$work/nimble" "$name":/home/debian/.local/bin/nimble
   docker cp "$snap/." "$name":/home/debian/.nimble/
   docker cp "$work/key" "$name":/home/debian/key
+  docker cp "$work/agent" "$name":/home/debian/agent
   # where the OpenSSH of the release makes ssh-mldsa44-ed25519 keys, a software key of the type
   # stands in for the YubiKey's one, and logs in
   has44=no
@@ -61,6 +67,11 @@ for image in "${images[@]}"; do
       cp /home/debian/key44.pub /home/debian/.nimble/keys/yubikey-mldsa44-ed25519/test.pub' || fail "ssh-keygen -t mldsa44-ed25519"
   fi
   root 'chown -R debian:debian /home/debian && chmod 600 /home/debian/key'
+  # the post-quantum keys of the Mac: test/agent makes them and serves them as the forwarded
+  # agent would
+  docker exec -d -u debian "$name" /home/debian/agent -dir /home/debian/.agent
+  for _ in $(seq 50); do root 'test -S /home/debian/.agent/sock' && break; sleep 0.1; done
+  user 'cp ~/.agent/mldsa87-p384.pub ~/.nimble/keys/pq/mac-ssh.pub && cp ~/.agent/mldsa44-ed25519.pub ~/.nimble/keys/mldsa44-ed25519/mac-ssh.pub' || fail "test/agent"
   n='~/.local/bin/nimble'
 
   # 1. apply as the admin, then the full hardening as root — nothing is built on the host
@@ -68,12 +79,16 @@ for image in "${images[@]}"; do
   ok "apply"
   root '/home/debian/.local/bin/nimble harden --user debian --as devbox' >"$work/harden.log" 2>&1 || { cat "$work/harden.log"; fail "harden"; }
   grep -q "All good." "$work/harden.log" || { cat "$work/harden.log"; fail "the audit found problems"; }
-  # nothing built; the only package harden may install is OpenSSL 3, on a release whose own is newer
-  if grep "apt install\|build pam_rssh" "$work/harden.log" | grep -qv "apt install libssl3"; then cat "$work/harden.log"; fail "harden installed or built something"; fi
-  root 'ldd /usr/lib/*/security/libpam_rssh.so | grep -q "not found"' && fail "pam_rssh doesn't load"
-  ok "harden: the audit passes, nothing built, the module loads"
-  root 'test -f /etc/ssh/sshd_config.d/10-nimble.conf && grep -q "^auth sufficient libpam_rssh.so" /etc/pam.d/sudo && ls /usr/lib/*/security/libpam_rssh.so >/dev/null && grep -q "nimble keys" /home/debian/.ssh/authorized_keys && test -f /etc/security/authorized_keys/debian.keys' || fail "a hardening file is missing"
-  root 'test "$(cut -d" " -f1 /usr/local/share/pam_rssh.version)" = "'"$(cat pkg/harden/module/VERSION)"'"' || fail "pam_rssh marker"
+  # nothing installed or built: pam_exec is part of Linux-PAM, nimble-sudo-confirm is nimble
+  if grep -q "apt install\|build " "$work/harden.log"; then cat "$work/harden.log"; fail "harden installed or built something"; fi
+  root 'test "$(stat -c %u:%a /usr/local/lib/nimble/nimble-sudo-confirm)" = 0:755 && cmp -s /usr/local/lib/nimble/nimble-sudo-confirm /home/debian/.local/bin/nimble' ||
+    fail "nimble-sudo-confirm is not a root-owned copy of nimble"
+  ok "harden: the audit passes, nothing installed or built"
+  root 'test -f /etc/ssh/sshd_config.d/10-nimble.conf && grep -q "nimble keys" /home/debian/.ssh/authorized_keys && test -f /etc/security/authorized_keys/debian.keys' || fail "a hardening file is missing"
+  # the line in every PAM file of sudo (sudo -i has its own on Debian and Ubuntu), before the password
+  root 'for f in /etc/pam.d/sudo /etc/pam.d/sudo-i; do [ ! -e $f ] || grep -B100 "^@include common-auth" $f | grep -q "^auth sufficient pam_exec.so quiet quiet_log seteuid type=auth /usr/local/lib/nimble/nimble-sudo-confirm$" || exit 1; done' ||
+    fail "a PAM file of sudo has no line for nimble-sudo-confirm before common-auth"
+  root 'ls /usr/lib/*/security/libpam_rssh.so /lib/*/security/libpam_rssh.so 2>/dev/null' && fail "libpam_rssh.so is installed"
   root 'id -nG other | grep -qvw sudo' || fail "other is still in group sudo"
   ok "sshd, PAM, keys, sudo group"
   # a host takes a post-quantum ssh key once its own OpenSSH knows the type: this line, in
@@ -89,12 +104,13 @@ for image in "${images[@]}"; do
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- \`$image\` $arch: $info" >>"$GITHUB_STEP_SUMMARY"
   # authorized_keys holds only the keys of the highest standard sshd takes: ML-DSA-87 + ECDSA
   # P-384 once its OpenSSH has ssh-mldsa87-p384, else ML-DSA-44 + Ed25519 once it has
-  # ssh-mldsa44-ed25519, else Ed25519; pam_rssh (sudo) always the Ed25519 keys, because it
-  # has no ML-DSA
+  # ssh-mldsa44-ed25519, else Ed25519; the sudo keys the highest standard of nimble-sudo-confirm,
+  # which has every type: ML-DSA-87 + ECDSA P-384, whatever sshd takes
   ak=/home/debian/.ssh/authorized_keys
   types=$(root "sed -n '/nimble keys/,\$p' $ak" | awk '/^[a-z]/ { print $1 }' | sort -u | xargs)
   [ "$types" = $level ] || fail "authorized_keys has the types $types, want only $level"
-  root 'grep -q "^ssh-ed25519 " /etc/security/authorized_keys/debian.keys && ! grep -q mldsa /etc/security/authorized_keys/debian.keys' || fail "sudo keys: want the Ed25519 keys"
+  sudotypes=$(root "awk '/^[a-z]/ { print \$1 }' /etc/security/authorized_keys/debian.keys" | sort -u | xargs)
+  [ "$sudotypes" = ssh-mldsa87-p384 ] || fail "the sudo keys have the types $sudotypes, want only ssh-mldsa87-p384"
   root '/usr/sbin/sshd -p 2222 -o PidFile=/tmp/sshd-pq.pid -E /tmp/sshd-pq.log' || fail "sshd on port 2222"
   login() { user 'ssh -p 2222 -i '"$1"' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 true 2>/dev/null'; }
   login=no login44=no
@@ -121,12 +137,34 @@ for image in "${images[@]}"; do
   esac
   ok "only the highest standard sshd takes ($level): authorized_keys ($types), the login, the host key ($hostkeys)"
 
-  # 2. the module: sudo through the agent (no password), the password without it, nothing else
-  # (not sudo -n: it gives up before PAM is asked)
-  user 'eval "$(ssh-agent -s)" >/dev/null && ssh-add -q ~/key && sudo -k && sudo true </dev/null; rc=$?; ssh-agent -k >/dev/null; exit $rc' || fail "sudo with the key in the agent"
-  # sudo -i: Debian and Ubuntu authenticate it with /etc/pam.d/sudo-i, not /etc/pam.d/sudo
-  user 'eval "$(ssh-agent -s)" >/dev/null && ssh-add -q ~/key && sudo -k && sudo -i true </dev/null; rc=$?; ssh-agent -k >/dev/null; exit $rc' || fail "sudo -i with the key in the agent"
-  ok "sudo and sudo -i confirmed through the SSH agent (pam_rssh)"
+  # 2. nimble-sudo-confirm: sudo through the agent (no password) in every form, the password
+  # without it, nothing else (not sudo -n: it gives up before PAM is asked). sudo -i: Debian
+  # and Ubuntu authenticate it with /etc/pam.d/sudo-i, not /etc/pam.d/sudo.
+  for form in "sudo true" "sudo -u other true" "sudo -i true" "sudo -iu other true" "sudo -s true"; do
+    before=$(signs)
+    pq "sudo -k && $form </dev/null" || fail "$form with the ssh-mldsa87-p384 key in the agent"
+    [ "$(signs)" = $((before + 1)) ] || fail "$form: the agent didn't sign once with ssh-mldsa87-p384"
+  done
+  ok "sudo, -u, -i, -iu and -s confirmed with ML-DSA-87 + ECDSA P-384 through the agent"
+  # the same through sshd's agent forwarding, as from a workstation: the login with the key
+  # file of the level sshd takes, the agent forwarded with -A
+  loginkey=""
+  [ $login = no ] || loginkey='~/key'
+  [ $login44 = no ] || loginkey='~/key44'
+  if [ -n "$loginkey" ]; then
+    root '/usr/sbin/sshd -p 2222 -o PidFile=/tmp/sshd-fw.pid -E /tmp/sshd-fw.log' || fail "sshd on port 2222"
+    before=$(signs)
+    pq 'ssh -A -p 2222 -i '"$loginkey"' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR debian@127.0.0.1 "sudo -k && sudo true </dev/null && sudo -k && sudo -i true </dev/null"' ||
+      { root 'cat /tmp/sshd-fw.log'; fail "sudo through a forwarded agent"; }
+    root 'kill "$(cat /tmp/sshd-fw.pid)"'
+    [ "$(signs)" = $((before + 2)) ] || fail "sudo through a forwarded agent: the agent didn't sign twice"
+    ok "sudo and sudo -i confirmed through sshd's agent forwarding"
+  else
+    echo "  info no login key for $level: sudo through sshd's agent forwarding not tested"
+  fi
+  user 'eval "$(ssh-agent -s)" >/dev/null && ssh-add -q ~/key && sudo -k && sudo true </dev/null 2>/dev/null; rc=$?; ssh-agent -k >/dev/null; exit $rc' &&
+    fail "sudo with an Ed25519 key, where the sudo keys are ssh-mldsa87-p384"
+  ok "a key below the highest standard doesn't confirm sudo"
   user 'sudo -k; sudo true </dev/null 2>/dev/null' && fail "sudo without agent and password succeeded"
   user 'sudo -k; echo host-test-password | sudo -S -p "" true 2>/dev/null' || fail "sudo with the password"
   ok "sudo falls back to the password, and to nothing else"
@@ -137,7 +175,7 @@ for image in "${images[@]}"; do
   ok "harden is idempotent"
 
   # 4. what runs under sudo finds the admin's config (sudo resets HOME to /root)
-  user 'eval "$(ssh-agent -s)" >/dev/null && ssh-add -q ~/key && sudo ~/.local/bin/nimble service sync --as devbox; rc=$?; ssh-agent -k >/dev/null; exit $rc' >"$work/sync.log" 2>&1 || { cat "$work/sync.log"; fail "service sync"; }
+  pq 'sudo ~/.local/bin/nimble service sync --as devbox' >"$work/sync.log" 2>&1 || { cat "$work/sync.log"; fail "service sync"; }
   grep -q "owner/app is not installed here yet" "$work/sync.log" || { cat "$work/sync.log"; fail "service sync didn't read the host file"; }
   root 'test ! -e /root/.nimble' || fail "/root/.nimble was created"
   ok "service sync under sudo reads the admin's host file"
@@ -160,6 +198,23 @@ for image in "${images[@]}"; do
   user "$n status" >"$work/status.log" 2>&1 || true # the service isn't installed: status exits 1
   grep -q "changed here" "$work/status.log" || { cat "$work/status.log"; fail "status doesn't mark it"; }
   ok "only the host's own file changes on the host, noted for the workstation"
+
+  # 7. what nimble-sudo-confirm refuses, last because it changes the hardening
+  # a sudo key line with options (from="…" and the like): nimble-sudo-confirm can't keep them
+  root 'cp -p /etc/security/authorized_keys/debian.keys /tmp/debian.keys && sed -i "s/^ssh-/from=\"127.0.0.1\" ssh-/" /etc/security/authorized_keys/debian.keys'
+  pq 'sudo -k; sudo true </dev/null 2>/dev/null' && fail "sudo with a key line that has options"
+  root 'cp -p /tmp/debian.keys /etc/security/authorized_keys/debian.keys'
+  pq 'sudo -k; sudo true </dev/null' || fail "sudo after the key file is back"
+  # another user, with the same sudo key and a sudo right, reaches debian's agent: refused
+  # before the agent is asked, because the agent runs as debian
+  root 'echo "other ALL=(ALL:ALL) ALL" >/etc/sudoers.d/90-host-test && chmod 440 /etc/sudoers.d/90-host-test &&
+    cp -p /etc/security/authorized_keys/debian.keys /etc/security/authorized_keys/other.keys &&
+    chmod 755 /home/debian /home/debian/.agent && chmod 666 /home/debian/.agent/sock'
+  lists=$(root 'grep -c "^list$" /home/debian/.agent/log || true')
+  docker exec "$name" su - other -c 'export SSH_AUTH_SOCK=/home/debian/.agent/sock; sudo -k; sudo true </dev/null 2>/dev/null' &&
+    fail "other confirmed sudo with debian's agent"
+  [ "$(root 'grep -c "^list$" /home/debian/.agent/log || true')" = "$lists" ] || fail "debian's agent was asked for other"
+  ok "refused: a sudo key line with options, and another user's agent"
 
   docker stop "$name" >/dev/null
   name=""

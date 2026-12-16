@@ -141,7 +141,8 @@ func helperSign(blob, data []byte, reason string) ([]byte, error) {
 // first (ssh-mldsa87-p384, then ssh-mldsa44-ed25519), then the daily keys, each one in use
 // before its old one. ssh finds them there for their IdentityFile
 // (~/.ssh/id_mldsa87_p384_<label>, ~/.ssh/id_mldsa44_ed25519_<label>,
-// ~/.ssh/id_ed25519_enclave_<label>), and pam_rssh on a host tries them in this order.
+// ~/.ssh/id_ed25519_enclave_<label>), and nimble-sudo-confirm on a host takes the first of
+// them that is a sudo key of the user (one signature, one Touch ID).
 func localIdentities() []seal.AgentIdentity {
 	var out []seal.AgentIdentity
 	add := func(blob []byte, pub, what string) {
