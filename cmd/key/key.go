@@ -36,7 +36,7 @@ func NewCmdKey() *cobra.Command {
 			by their certificates (nimble key hostca).
 		`),
 	}
-	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove(), newPQCheck(), newHostCA(), newAccess())
+	cmd.AddCommand(newList(), newEnclave(), newYubikey(), newRemove(), newPQCheck(), newHostCA())
 	return cmd
 }
 
@@ -286,10 +286,9 @@ func newEnclave() *cobra.Command {
 			Create a new daily key and new post-quantum keys (ssh-mldsa87-p384,
 			ssh-mldsa44-ed25519) for the domain's label now and hand over to them: the new keys
 			are in use at once, the old ones stay on this Mac for --handover (14 days by
-			default), so the hosts that weren't updated yet stay reachable. A post-quantum key
-			that also logs in outside ssh (the login key of an access list) needs its new public
-			key there too: nimble names the file. Refused while an earlier handover of the same
-			keys is still running. Without a domain: the default domain.
+			default), so the hosts that weren't updated yet stay reachable. Refused while an
+			earlier handover of the same keys is still running. Without a domain: the default
+			domain.
 		`),
 		Example: heredoc.Doc(`
 			nimble key enclave renew                   # the default domain
@@ -395,14 +394,10 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 		return err
 	}
 	what := "renew enclave/" + machine
-	var renewedPQ []string
 	if sealed { // a renewal renews the post-quantum keys with the daily key
 		for _, pk := range macPQKeys {
-			if change, renewed := pk.renew(label, machine); change != "" {
+			if change := pk.renew(label, machine); change != "" {
 				what += ", " + change
-				if renewed {
-					renewedPQ = append(renewedPQ, pk.path(label))
-				}
 			}
 		}
 	} else {
@@ -420,9 +415,6 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 		return err
 	}
 	cli.Say("the new keys are in use now; the old ones stay on this Mac until every host has the new ones, at most until " + until.Format("2006-01-02"))
-	for _, p := range renewedPQ {
-		cli.Step("where " + nimble.Tilde(p) + " is a login key outside ssh (an access list), add its new public key there: " + nimble.Tilde(p) + ".pub")
-	}
 	cli.Step("roll it out: nimble update all — the old keys open the hosts until they have the new ones; then nimble removes them")
 	return nil
 }
@@ -573,38 +565,37 @@ func (pk macPQKey) make(label, machine string) bool {
 // renew makes a new key for label in place of the one in use, which stays on this Mac as the
 // old key of the handover (ssh offers it after the new one), and puts the new public key into
 // keys/<kind>/ as machine. Without a key in use that nimble can use, it makes the key as make
-// does. It returns the change to keys/ ("renew <kind>/<machine>", "add …" or "") and whether
-// it renewed a key.
-func (pk macPQKey) renew(label, machine string) (string, bool) {
+// does. It returns the change to keys/: "renew <kind>/<machine>", "add …" or "".
+func (pk macPQKey) renew(label, machine string) string {
 	if _, err := pk.load(label); err != nil {
 		if pk.make(label, machine) {
-			return "add " + pk.kind + "/" + machine, false
+			return "add " + pk.kind + "/" + machine
 		}
-		return "", false
+		return ""
 	}
 	h, err := seal.EnclaveHelper()
 	if err != nil {
 		cli.Warn("the " + pk.typ + " key stays as it is: the enclave helper didn't build (xcode-select --install): " + err.Error())
-		return "", false
+		return ""
 	}
 	path := pk.path(label)
 	cli.Step("renewing the post-quantum key " + nimble.Tilde(path) + " (" + pk.typ + ": " + pk.how + ")")
 	if err := keys.MoveKey(path, path+".old"); err != nil {
 		cli.Warn("the " + pk.typ + " key stays as it is: " + err.Error())
-		return "", false
+		return ""
 	}
 	if err := pk.create(h, label, machine); err != nil {
 		cli.Warn("the " + pk.typ + " key stays as it is: " + err.Error())
 		if err := keys.MoveKey(path+".old", path); err != nil {
 			cli.Warn("the old " + pk.typ + " key is " + nimble.Tilde(path) + ".old now: " + err.Error())
 		}
-		return "", false
+		return ""
 	}
 	if _, err := addToRepo(path+".pub", pk.kind, machine); err != nil {
 		cli.Warn(pk.typ + " key: " + err.Error())
-		return "", false
+		return ""
 	}
-	return "renew " + pk.kind + "/" + machine, true
+	return "renew " + pk.kind + "/" + machine
 }
 
 // addToRepo copies a public key into keys/<kind>/<name>.pub unless it is already trusted.
