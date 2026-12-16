@@ -556,7 +556,7 @@ An SSH host CA vouches for the host keys of a group of hosts with certificates. 
 
 ### Login keys for an access list
 
-`nimble key access <name>` prints the `ssh-mldsa87-p384` keys of every Mac in `keys/pq/` (the label of the first domain, or `--domain`) as the user `<name>` of an access list of a nimbleSEC farm (`access.yaml`). Each key is a pair: the ML-DSA-87 public key (2592 bytes) and the uncompressed ECDSA P-384 point (97 bytes), in base64. The output goes under `users:` of the file. A Mac's key then serves both its ssh logins and the terminal of nimbleSEC, which takes the Mac's key file `~/.ssh/id_mldsa87_p384_<label>.enclave`. `--yubikey` adds the keys of the YubiKey backups (`keys/yubikey-pq/`).
+`nimble key access <name>` prints the `ssh-mldsa87-p384` keys of every Mac in `keys/pq/` (the label of the first domain, or `--domain`) as the user `<name>` of an access list of a nimbleSEC farm (`access.yaml`). Each key is a pair: the ML-DSA-87 public key (2592 bytes) and the uncompressed ECDSA P-384 point (97 bytes), in base64. The output goes under `users:` of the file. It serves a login key of the nimbleSEC terminal that an older nimblesec linked to the Mac's key file `~/.ssh/id_mldsa87_p384_<label>.enclave`. Such a link still works. After `nimble key enclave renew` it uses the new key, so the access list needs the new public key. A current nimblesec makes its own login key (`nimblesec terminal key <name>`) and prints its public key itself. `--yubikey` adds the keys of the YubiKey backups (`keys/yubikey-pq/`).
 
 ## Tokens
 

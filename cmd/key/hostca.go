@@ -139,10 +139,13 @@ func newAccess() *cobra.Command {
 			Print the ssh-mldsa87-p384 keys of the domain's daily key label, of every Mac in
 			keys/pq/, as the user <name> of an access list of a nimbleSEC farm (access.yaml):
 			each key is a pair of an ML-DSA-87 public key (2592 bytes) and an uncompressed
-			ECDSA P-384 point (97 bytes), in base64. A Mac's key then serves both its ssh
-			logins and the terminal of nimbleSEC (nimblesec terminal key -from
-			~/.ssh/id_mldsa87_p384_<label>.enclave <name>). --yubikey adds the keys of the
-			YubiKey backups (keys/yubikey-pq/). The output goes under "users:" of access.yaml.
+			ECDSA P-384 point (97 bytes), in base64. The output goes under "users:" of
+			access.yaml. It serves a login key of the nimbleSEC terminal that an older
+			nimblesec linked to ~/.ssh/id_mldsa87_p384_<label>.enclave. Such a link still
+			works, and after nimble key enclave renew it uses the new key, so access.yaml
+			needs the new public key. A current nimblesec makes its own login key
+			(nimblesec terminal key <name>) and prints its public key itself. --yubikey adds
+			the keys of the YubiKey backups (keys/yubikey-pq/).
 		`),
 		Example: heredoc.Doc(`
 			nimble key access scalarion
