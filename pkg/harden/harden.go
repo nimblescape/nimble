@@ -77,25 +77,26 @@ func Run(userName, as string) error {
 	cli.Step("domain " + d.Name + ": " + fmt.Sprint(len(trusted)) + " trusted key(s)")
 
 	level := h.HardenLevel()
-	if level == "sudo" { // a host others administer: only sudo with the hardware key
-		cli.Step("harden: sudo only (hosts/ file: harden: sudo)")
-		if err := pamRssh(); err != nil {
-			return err
-		}
-		if err := sudoKeys(userName, OfTypes(trusted, Ed25519)); err != nil {
-			return err
-		}
-		return report(AuditLevel(userName, nil, level, ""))
+	if level == "sudo" { // a host others administer: the user's own login keys and sudo with the hardware key
+		cli.Step("harden: sudo only, and the login keys of " + userName + " (hosts/ file: harden: sudo)")
 	}
 	login, err := loginKeys(append(trusted, postQuantum(d)...))
 	if err != nil {
 		return err
 	}
-	if err := authorizedKeys(u, login); err != nil { // 1. SSH login keys
+	// 1. SSH login keys, in nimble's block of the user's own authorized_keys: also on a host
+	// others administer, so that a renewed key reaches every host before the old one goes
+	if err := authorizedKeys(u, login); err != nil {
 		return err
 	}
 	if err := pamRssh(); err != nil { // 2. the module (built before anything else changes)
 		return err
+	}
+	if level == "sudo" { // nothing else: sshd, root and the other accounts stay as they are
+		if err := sudoKeys(userName, OfTypes(trusted, Ed25519)); err != nil {
+			return err
+		}
+		return report(AuditLevel(userName, nil, level, ""))
 	}
 	allowed := h.SudoAllowed
 	if err := sudo(userName, OfTypes(trusted, Ed25519), allowed); err != nil { // 3. sudo via a hardware key (Ed25519: pam_rssh has no ML-DSA), only this user (and sudoAllowed)

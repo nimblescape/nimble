@@ -183,7 +183,8 @@ type Host struct {
 	// account with passwordless sudo); harden leaves them and their sudo rules alone.
 	SudoAllowed []string `yaml:"sudoAllowed,omitempty"`
 	// Harden: full (default: root locked, keys only, only the admin may sudo, with a hardware
-	// key) or sudo (only sudo confirmed with a hardware key — for hosts others administer).
+	// key) or sudo (for hosts others administer: only the admin's own login keys and sudo
+	// confirmed with a hardware key).
 	Harden string `yaml:"harden,omitempty"`
 	// Jump: the host (in hosts/) this one is reached through (ssh's ProxyJump), from the
 	// workstation and from other hosts; its address is resolved there.
