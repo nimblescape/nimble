@@ -2,10 +2,12 @@ package seal
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/json"
@@ -60,6 +62,12 @@ func fakeHelper(mode string) {
 		sealed := append(d, make([]byte, SealedP384Size-len(d))...)
 		answer(map[string][]byte{"mldsaKey": pq.Bytes(), "mldsaPublic": pq.PublicKey().Bytes(),
 			"sealerKey": []byte("fake"), "sealerKemKey": []byte("fake"), "sealedP384": sealed, "p384Public": q}, 0)
+	case "create-seal":
+		kem, _ := mlkem.GenerateKey1024()
+		ec, _ := ecdh.P384().GenerateKey(rand.Reader)
+		sealed := append(ec.Bytes(), make([]byte, SealedP384Size-len(ec.Bytes()))...)
+		answer(map[string][]byte{"id": []byte("fake"), "kemKey": kem.Bytes(), "kemPublic": kem.EncapsulationKey().Bytes(),
+			"sealerKey": []byte("fake"), "sealerKemKey": []byte("fake"), "sealedP384": sealed, "p384Public": ec.PublicKey().Bytes()}, 0)
 	case "sign", "sign-unseal":
 		if req.Reason == "" || req.Message == nil || req.Context == nil || len(req.SealerKemKey) == 0 {
 			fail("malformed " + req.Op + " request")
@@ -320,5 +328,58 @@ func TestHelperMLDSA44Ed25519(t *testing.T) {
 	bad.PublicKey = bad.PublicKey[:1343]
 	if err := bad.Check(); err == nil {
 		t.Error("a short public key passed the check")
+	}
+}
+
+// The helper of this nimble makes every key for the fingers enrolled now and asks for Touch ID
+// at each use: nimble marks each key it makes so, and a key file without the mark is one of an
+// older nimble, made for any enrolled finger.
+func TestKeyAccess(t *testing.T) {
+	for _, want := range []string{".biometryCurrentSet]", "touchIDAuthenticationAllowableReuseDuration = 0"} {
+		if !bytes.Contains(helperSource, []byte(want)) {
+			t.Errorf("helper/main.swift has no %q", want)
+		}
+	}
+	if bytes.Contains(helperSource, []byte(".biometryAny")) {
+		t.Error("helper/main.swift still makes keys for any enrolled finger")
+	}
+
+	h := fakeHelperFor(t, "ok")
+	pq, err := h.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := h.CreateSealKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily, err := h.CreateEd25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq44, err := h.CreateMLDSA44Ed25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]KeyAccess{"create": pq.KeyAccess, "create-seal": sk.KeyAccess, "create-ed25519": daily.KeyAccess, "seal-mldsa44-ed25519": pq44.KeyAccess} {
+		if a.Access != AccessCurrentSet || a.AnyFinger() {
+			t.Errorf("%s: access %q", name, a.Access)
+		}
+	}
+
+	// the mark is in the key file, and a file without it is a key for any finger
+	b, err := json.Marshal(daily)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"access":"biometryCurrentSet"`)) {
+		t.Errorf("key file %s", b)
+	}
+	var old Ed25519HelperKey
+	if err := json.Unmarshal(bytes.Replace(b, []byte(`,"access":"biometryCurrentSet"`), nil, 1), &old); err != nil {
+		t.Fatal(err)
+	}
+	if !old.AnyFinger() || old.Check() != nil {
+		t.Errorf("a key of an older nimble: any finger %v, check %v", old.AnyFinger(), old.Check())
 	}
 }

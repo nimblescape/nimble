@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/nimblescape/nimble/pkg/config"
@@ -82,43 +81,49 @@ func Accepts(out, typ string) bool {
 	return false
 }
 
-// LocalPQ is one of this Mac's post-quantum keys.
+// LocalPQ is one of this Mac's post-quantum keys: the one in use, or the old one that a
+// renewal keeps until every host has the new one (nimble key enclave renew).
 type LocalPQ struct {
 	Label string
+	Old   bool
 	Key   seal.HelperKey
 }
+
+// Path is the key's file path without .pub or .enclave.
+func (l LocalPQ) Path() string { return oldPath(PQPath(l.Label), l.Old) }
 
 // Blob is the key's ssh public key blob.
 func (l LocalPQ) Blob() []byte { return l.Key.Public().Blob() }
 
 // LoadPQ reads this Mac's post-quantum key for label. An error that matches os.ErrNotExist
 // means there is none.
-func LoadPQ(label string) (LocalPQ, error) {
-	b, err := os.ReadFile(PQPath(label) + ".enclave")
+func LoadPQ(label string) (LocalPQ, error) { return loadPQ(label, false) }
+
+func loadPQ(label string, old bool) (LocalPQ, error) {
+	l := LocalPQ{Label: label, Old: old}
+	file := l.Path() + ".enclave"
+	b, err := os.ReadFile(file)
 	if err != nil {
 		return LocalPQ{}, err
 	}
-	var k seal.HelperKey
-	if err := json.Unmarshal(b, &k); err != nil {
-		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(PQPath(label)+".enclave"), err)
+	if err := json.Unmarshal(b, &l.Key); err != nil {
+		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
 	}
-	if _, err := seal.ParseCompositeKey(k.Public().Blob()); err != nil {
-		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(PQPath(label)+".enclave"), err)
+	if _, err := seal.ParseCompositeKey(l.Blob()); err != nil {
+		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
 	}
-	if err := k.Check(); err != nil {
-		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(PQPath(label)+".enclave"), err)
+	if err := l.Key.Check(); err != nil {
+		return LocalPQ{}, fmt.Errorf("%s: %w", nimble.Tilde(file), err)
 	}
-	return LocalPQ{Label: label, Key: k}, nil
+	return l, nil
 }
 
-// LocalPQs lists this Mac's post-quantum keys, by label. Files it can't read are left out.
+// LocalPQs lists this Mac's post-quantum keys by label, each in use one before its old one.
+// Files it can't read are left out.
 func LocalPQs() []LocalPQ {
-	files, _ := filepath.Glob(PQPath("*") + ".enclave")
-	sort.Strings(files)
 	var out []LocalPQ
-	for _, f := range files {
-		label := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), filepath.Base(PQPath(""))), ".enclave")
-		if l, err := LoadPQ(label); err == nil {
+	for _, f := range localLabels(PQPath("")) {
+		if l, err := loadPQ(f.label, f.old); err == nil {
 			out = append(out, l)
 		}
 	}
@@ -138,5 +143,5 @@ func SavePQ(label string, k seal.HelperKey, comment string) error {
 // WritePQPublic (re)writes the public key line of a local post-quantum key, unless the file
 // already holds this key.
 func WritePQPublic(l LocalPQ, comment string) error {
-	return writePublic(PQPath(l.Label)+".pub", seal.CompositeType, l.Blob(), comment)
+	return writePublic(l.Path()+".pub", seal.CompositeType, l.Blob(), comment)
 }

@@ -54,10 +54,10 @@ func TestLocalDaily(t *testing.T) {
 	if err := SaveDaily(DailyPath("ssh")+".new", dailyKey(t), "mac-ssh"); err != nil {
 		t.Fatal(err)
 	}
-	if err := MoveDaily(DailyPath("ssh"), DailyPath("ssh")+".old"); err != nil {
+	if err := MoveKey(DailyPath("ssh"), DailyPath("ssh")+".old"); err != nil {
 		t.Fatal(err)
 	}
-	if err := MoveDaily(DailyPath("ssh")+".new", DailyPath("ssh")); err != nil {
+	if err := MoveKey(DailyPath("ssh")+".new", DailyPath("ssh")); err != nil {
 		t.Fatal(err)
 	}
 	old, err := LoadOldDaily("ssh")
@@ -84,7 +84,7 @@ func TestLocalDaily(t *testing.T) {
 		t.Errorf("%d local keys, want 2", n)
 	}
 
-	if err := DropOldDaily("ssh"); err != nil {
+	if err := DropOldKeys("ssh"); err != nil {
 		t.Fatal(err)
 	}
 	if ids := DailyIdentities("ssh"); !slices.Equal(ids, []string{DailyPath("ssh")}) {
@@ -107,13 +107,13 @@ func TestOldP256Daily(t *testing.T) {
 	if ids, want := DailyIdentities("ssh"), []string{DailyPath("ssh"), SKHandlePath("ssh")}; !slices.Equal(ids, want) {
 		t.Errorf("identities %v, want %v", ids, want)
 	}
-	if err := DropOldDaily("ssh"); err == nil {
+	if err := DropOldKeys("ssh"); err == nil {
 		t.Error("the only daily key was removed")
 	}
 	if err := SaveDaily(DailyPath("ssh"), dailyKey(t), "mac-ssh"); err != nil {
 		t.Fatal(err)
 	}
-	if err := DropOldDaily("ssh"); err != nil {
+	if err := DropOldKeys("ssh"); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []string{SKHandlePath("ssh"), SKHandlePath("ssh") + ".pub"} {

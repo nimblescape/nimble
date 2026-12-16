@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
@@ -31,7 +29,7 @@ import (
 // The daily key before it was a P-256 key in the Secure Enclave that sc_auth made, with the
 // key handle ~/.ssh/id_ecdsa_sk_rk_<label> (SKHandlePath). nimble key enclave replaces it with
 // a handover: the old key stays on the Mac until every host has the new one, and then nimble
-// deletes it (DropOldDaily).
+// deletes it (DropOldKeys).
 
 // DailyPath is where this Mac's daily key for label lives (without .pub or .enclave).
 func DailyPath(label string) string {
@@ -87,20 +85,12 @@ func loadDaily(label string, old bool) (LocalDaily, error) {
 // LocalDailies lists this Mac's daily keys by label, each in use one before its old one.
 // Files it can't read are left out.
 func LocalDailies() []LocalDaily {
-	files, _ := filepath.Glob(DailyPath("*") + ".enclave")
-	sort.Strings(files)
 	var out []LocalDaily
-	for _, f := range files {
-		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), filepath.Base(DailyPath(""))), ".enclave")
-		label, old := strings.CutSuffix(name, ".old")
-		if strings.Contains(label, ".") { // the new key of a renewal, before its switch
-			continue
-		}
-		if l, err := loadDaily(label, old); err == nil {
+	for _, f := range localLabels(DailyPath("")) {
+		if l, err := loadDaily(f.label, f.old); err == nil {
 			out = append(out, l)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Label < out[j].Label })
 	return out
 }
 
@@ -112,16 +102,6 @@ func SaveDaily(path string, k seal.Ed25519HelperKey, comment string) error {
 		return err
 	}
 	return writePublic(path+".pub", seal.Ed25519Type, k.Blob(), comment)
-}
-
-// MoveDaily renames the two files of a daily key from one path to another.
-func MoveDaily(from, to string) error {
-	for _, suffix := range []string{".enclave", ".pub"} {
-		if err := os.Rename(from+suffix, to+suffix); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // SKHandlePath is where the key handle of the P-256 daily key in the Secure Enclave lives,
@@ -147,31 +127,6 @@ func OldDailies(label string) []string {
 // then the old keys of a handover.
 func DailyIdentities(label string) []string {
 	return append([]string{DailyPath(label)}, OldDailies(label)...)
-}
-
-// DropOldDaily removes the old daily keys of label from this Mac: the sealed key of a
-// renewal, and the P-256 keys of the Secure Enclave with their handles (sc_auth
-// delete-ctk-identity). Hosts that don't trust the new key yet can then only be reached with
-// a YubiKey. It refuses while this Mac has no sealed daily key for label.
-func DropOldDaily(label string) error {
-	if _, err := LoadDaily(label); err != nil {
-		return fmt.Errorf("this Mac has no daily key for %s that nimble can use (%w) — not removing the old one", label, err)
-	}
-	for _, p := range OldDailies(label) {
-		if strings.HasPrefix(filepath.Base(p), filepath.Base(SKHandlePath(""))) {
-			if e, ok := SKKey(p); ok {
-				if err := nimble.Run("sc_auth", "delete-ctk-identity", "-h", e.Hash); err != nil {
-					return err
-				}
-			}
-		}
-		for _, suffix := range []string{"", ".enclave", ".pub"} {
-			if err := os.Remove(p + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // writeNew writes v as JSON to a new file (mode 600). It never replaces a file.

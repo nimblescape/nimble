@@ -499,33 +499,9 @@ func newReseal() *cobra.Command {
 				}
 				ts = append(ts, t)
 			}
-			want := names(rs)
-			done := 0
-			for _, t := range ts {
-				if !t.Sealed() {
-					continue // a clear token is sealed with nimble token seal
-				}
-				if len(args) == 0 && !all && names(t.Recipients()) == want {
-					continue
-				}
-				cli.Step("reseal " + t.Name + " (" + nimble.Tilde(t.Path) + ")")
-				secret, err := t.Open()
-				if err != nil {
-					return err
-				}
-				err = t.Reseal(secret, rs)
-				clearBytes(secret)
-				if err != nil {
-					return err
-				}
-				if err := t.Save(t.Path); err != nil {
-					return err
-				}
-				cli.Say(describe(t))
-				if err := record("tokens: reseal "+t.Name, t.Path); err != nil {
-					return err
-				}
-				done++
+			done, err := resealTokens(ts, rs, all || len(args) > 0)
+			if err != nil {
+				return err
 			}
 			if done == 0 {
 				cli.Step("every token is sealed for the registered keys")
@@ -535,6 +511,41 @@ func newReseal() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "every token, also those sealed for the registered keys already")
 	return cmd
+}
+
+// resealTokens opens each sealed token of ts and seals it again for rs: the tokens whose keys
+// differ from rs, or with all every one. It returns how many tokens it sealed again; it stops
+// at the first error.
+func resealTokens(ts []*seal.Token, rs []seal.Recipient, all bool) (int, error) {
+	want := names(rs)
+	done := 0
+	for _, t := range ts {
+		if !t.Sealed() {
+			continue // a clear token is sealed with nimble token seal
+		}
+		if !all && names(t.Recipients()) == want {
+			continue
+		}
+		cli.Step("reseal " + t.Name + " (" + nimble.Tilde(t.Path) + ")")
+		secret, err := t.Open()
+		if err != nil {
+			return done, err
+		}
+		err = t.Reseal(secret, rs)
+		clearBytes(secret)
+		if err != nil {
+			return done, err
+		}
+		if err := t.Save(t.Path); err != nil {
+			return done, err
+		}
+		cli.Say(describe(t))
+		if err := record("tokens: reseal "+t.Name, t.Path); err != nil {
+			return done, err
+		}
+		done++
+	}
+	return done, nil
 }
 
 func names(rs []seal.Recipient) string {

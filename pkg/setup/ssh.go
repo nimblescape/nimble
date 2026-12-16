@@ -116,8 +116,13 @@ func identities() func(label string) []string {
 			{seal.CompositeType, keys.PQPath(label)},
 			{seal.MLDSA44Ed25519Type, keys.MLDSA44Path(label)},
 		} {
-			if accepts[k.typ] && nimble.Exists(k.path+".pub") {
-				out = append(out, k.path)
+			if !accepts[k.typ] {
+				continue
+			}
+			for _, p := range []string{k.path, k.path + ".old"} { // the key in use, then the old one of a handover
+				if nimble.Exists(p + ".pub") {
+					out = append(out, p)
+				}
 			}
 		}
 		return append(out, keys.DailyIdentities(label)...)

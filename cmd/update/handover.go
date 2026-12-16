@@ -35,9 +35,9 @@ func FinishHandovers() {
 		waiting := h.Waiting(c)
 		switch {
 		case len(waiting) == 0 && h.Kind() == "enclave":
-			if len(keys.OldDailies(h.Label())) > 0 {
-				cli.Step("every host has the renewed key " + h.Name() + ": removing the old one from this Mac")
-				if err := keys.DropOldDaily(h.Label()); err != nil {
+			if len(keys.OldKeys(h.Label())) > 0 {
+				cli.Step("every host has the renewed keys of " + h.Name() + ": removing the old ones from this Mac")
+				if err := keys.DropOldKeys(h.Label()); err != nil {
 					cli.Warn("the old key stays: " + err.Error() + " — nimble key enclave retire [domain]")
 					continue
 				}

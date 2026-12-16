@@ -30,6 +30,7 @@ type Ed25519HelperKey struct {
 	SealerKEMKey  []byte `json:"sealerKemKey"`
 	SealedEd25519 []byte `json:"sealedEd25519"`
 	Ed25519Public []byte `json:"ed25519Public"`
+	KeyAccess
 }
 
 // Check reports an error for a key that the helper can't use.
@@ -72,6 +73,7 @@ func (h Helper) CreateEd25519() (Ed25519HelperKey, error) {
 	if err := k.Check(); err != nil {
 		return Ed25519HelperKey{}, fmt.Errorf("the helper made a key nimble can't use: %w", err)
 	}
+	k.KeyAccess = currentSet
 	return k, nil
 }
 

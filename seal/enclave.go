@@ -177,6 +177,18 @@ func RemoveOldEnclaveKey(r Recipient) (string, error) {
 	return path, os.Remove(path)
 }
 
+// RemoveEnclaveKey deletes the file of r's sealing key on this Mac. The key in the Secure
+// Enclave is lost with its file, so what is sealed only for r opens no more. nimble token key
+// enclave renew removes the old key once every token is sealed for the new one. It returns
+// the deleted path.
+func RemoveEnclaveKey(r Recipient) (string, error) {
+	if _, ok := enclaveKeyOf(r); !ok {
+		return "", ErrNoKey
+	}
+	path := enclaveKeyPath(r.Handle)
+	return path, os.Remove(path)
+}
+
 // enclaveKeyOf finds the key file of recipient r on this Mac.
 func enclaveKeyOf(r Recipient) (EnclaveSealKey, bool) {
 	if r.Kind != KindEnclave || runtime.GOOS != "darwin" || len(r.Handle) != 16 {

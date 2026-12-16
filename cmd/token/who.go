@@ -314,10 +314,7 @@ func keyName(blob []byte) string {
 	}
 	for _, l := range keys.LocalDailies() {
 		if bytes.Equal(l.Blob(), blob) {
-			if l.Old {
-				return "the old daily key " + l.Label
-			}
-			return "the daily key " + l.Label
+			return "the " + oldOne(l.Old) + "daily key " + l.Label
 		}
 	}
 	handles, _ := filepath.Glob(keys.SKHandlePath("*") + ".pub")
@@ -329,12 +326,12 @@ func keyName(blob []byte) string {
 	}
 	for _, l := range keys.LocalPQs() {
 		if bytes.Equal(l.Blob(), blob) {
-			return "the post-quantum key " + l.Label
+			return "the " + oldOne(l.Old) + "post-quantum key " + l.Label
 		}
 	}
 	for _, l := range keys.LocalMLDSA44s() {
 		if bytes.Equal(l.Blob(), blob) {
-			return "the " + seal.MLDSA44Ed25519Type + " key " + l.Label
+			return "the " + oldOne(l.Old) + seal.MLDSA44Ed25519Type + " key " + l.Label
 		}
 	}
 	yubis, _ := filepath.Glob(nimble.RepoFile("keys", "yubikey", "*.pub"))

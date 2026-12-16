@@ -64,7 +64,8 @@ func newList() *cobra.Command {
 			local := map[string]bool{}
 			if runtime.GOOS == "darwin" {
 				for _, d := range c.Domains {
-					for _, path := range append(keys.DailyIdentities(d.Label), keys.PQPath(d.Label), keys.MLDSA44Path(d.Label)) {
+					paths := append(keys.DailyIdentities(d.Label), keys.PQPath(d.Label), keys.MLDSA44Path(d.Label))
+					for _, path := range append(paths, keys.OldPostQuantum(d.Label)...) {
 						if p := keys.Parse(nimble.ReadTrim(path + ".pub")); p.Key != "" {
 							local[p.ID()] = true
 						}
@@ -100,13 +101,25 @@ func newList() *cobra.Command {
 				}
 			}
 			if runtime.GOOS == "darwin" {
-				cli.Header("This Mac's daily keys — sealed in the Secure Enclave")
-				for _, l := range keys.LocalDailies() {
+				cli.Header("This Mac's keys — in its Secure Enclave or sealed there")
+				line := func(label, path string, old bool, access seal.KeyAccess) {
 					role := cli.Green("  ← in use")
-					if l.Old {
+					if old {
 						role = cli.Yellow("  ← the old key, kept for the handover")
 					}
-					fmt.Printf("  %-16s %s%s\n", l.Label, nimble.Tilde(l.Path()), role)
+					if access.AnyFinger() && !old {
+						role += cli.Yellow(" — opens with any enrolled finger, also one added later: nimble key enclave renew")
+					}
+					fmt.Printf("  %-16s %s%s\n", label, nimble.Tilde(path), role)
+				}
+				for _, l := range keys.LocalDailies() {
+					line(l.Label, l.Path(), l.Old, l.Key.KeyAccess)
+				}
+				for _, l := range keys.LocalPQs() {
+					line(l.Label, l.Path(), l.Old, l.Key.KeyAccess)
+				}
+				for _, l := range keys.LocalMLDSA44s() {
+					line(l.Label, l.Path(), l.Old, l.Key.KeyAccess)
 				}
 				old := map[string]bool{} // fingerprints of the P-256 keys that a handover keeps
 				for _, d := range c.Domains {
@@ -182,7 +195,13 @@ func newEnclave() *cobra.Command {
 			Touch ID confirms each use, as for the daily key; nimble agent signs with them. A host
 			authorizes only the keys of the highest level that its sshd accepts: ssh-mldsa87-p384,
 			else ssh-mldsa44-ed25519, else Ed25519. ssh offers each of them in this order when
-			the ssh of this Mac knows its type.
+			the ssh of this Mac knows its type. A renewal renews them with the daily key.
+
+			Only the fingers enrolled in Touch ID when a key is made open it: after a finger is
+			added or removed, the Secure Enclave refuses the key for good, a YubiKey backup
+			reaches the hosts, and nimble key enclave renew makes new keys. A key that an older
+			nimble made opens with any enrolled finger, also one added later: nimble key list
+			names it, and a renewal replaces it.
 		`),
 		Example: heredoc.Doc(`
 			nimble key enclave                              # the default domain
@@ -262,13 +281,15 @@ func newEnclave() *cobra.Command {
 
 	renewCmd := &cobra.Command{
 		Use:   "renew [domain]",
-		Short: "Renew this Mac's daily key now and hand over from the old one",
+		Short: "Renew this Mac's keys now and hand over from the old ones",
 		Long: heredoc.Doc(`
-			Create a new daily key for the domain now and hand over to it: the new key is the
-			primary one at once, the old one stays on this Mac for --handover (14 days by
-			default), so the hosts that weren't updated yet stay reachable. Refused while an
-			earlier handover of the same key is still running. Without a domain: the default
-			domain.
+			Create a new daily key and new post-quantum keys (ssh-mldsa87-p384,
+			ssh-mldsa44-ed25519) for the domain's label now and hand over to them: the new keys
+			are in use at once, the old ones stay on this Mac for --handover (14 days by
+			default), so the hosts that weren't updated yet stay reachable. A post-quantum key
+			that also logs in outside ssh (the login key of an access list) needs its new public
+			key there too: nimble names the file. Refused while an earlier handover of the same
+			keys is still running. Without a domain: the default domain.
 		`),
 		Example: heredoc.Doc(`
 			nimble key enclave renew                   # the default domain
@@ -284,10 +305,10 @@ func newEnclave() *cobra.Command {
 	renewCmd.Flags().StringVar(&handover, "handover", "14d", "how long the old key stays at most (e.g. 7d, 2w)")
 	retireCmd := &cobra.Command{
 		Use:   "retire [domain]",
-		Short: "Retire the old daily key now: remove it from this Mac",
+		Short: "Retire the old keys now: remove them from this Mac",
 		Long: heredoc.Doc(`
-			Remove the old daily key that a handover kept on this Mac, before every host has the
-			new one (nimble update removes it by itself once every host has it). If hosts are
+			Remove the old keys that a handover kept on this Mac, before every host has the new
+			ones (nimble update removes them by itself once every host has them). If hosts are
 			still waiting, nimble names them (afterwards only a YubiKey reaches them) and asks,
 			default no. An old P-256 key of the Secure Enclave goes from the Secure Enclave too.
 			Without a domain: the default domain.
@@ -345,17 +366,17 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 	path := keys.DailyPath(label)
 	var oldLine string
 	if sealed {
-		if old := keys.OldDailies(label); len(old) > 0 {
+		if old := keys.OldKeys(label); len(old) > 0 {
 			return errors.New("a handover from an earlier key is still running (" + nimble.Tilde(old[0]) + ") — let it end, or end it: nimble key enclave retire [domain]")
 		}
 		cli.Step("renewing the daily key " + nimble.Tilde(path))
 		if _, err := createDaily(path+".new", machine); err != nil { // first the new key, then the switch
 			return err
 		}
-		if err := keys.MoveDaily(path, path+".old"); err != nil { // ssh keeps offering the old key
+		if err := keys.MoveKey(path, path+".old"); err != nil { // ssh keeps offering the old key
 			return err
 		}
-		if err := keys.MoveDaily(path+".new", path); err != nil {
+		if err := keys.MoveKey(path+".new", path); err != nil {
 			return err
 		}
 		oldLine = cur.Line()
@@ -373,21 +394,36 @@ func handOver(c *config.Config, label, machine string, cur keys.LocalDaily, seal
 	if err := os.WriteFile(nimble.RepoFile("keys", "enclave", machine+".pub"), []byte(n.Line()+" "+machine+"\n"), 0o644); err != nil {
 		return err
 	}
+	what := "renew enclave/" + machine
+	var renewedPQ []string
+	if sealed { // a renewal renews the post-quantum keys with the daily key
+		for _, pk := range macPQKeys {
+			if change, renewed := pk.renew(label, machine); change != "" {
+				what += ", " + change
+				if renewed {
+					renewedPQ = append(renewedPQ, pk.path(label))
+				}
+			}
+		}
+	} else {
+		for _, m := range postQuantumKeys(label, machine) {
+			what += ", add " + m
+		}
+	}
 	sshConfig(c)
 	until := time.Now().Add(span)
 	h := keys.Handover{Key: "enclave/" + machine, Old: keys.Fingerprint(oldLine), Since: time.Now(), Until: until}
 	if err := keys.StartHandover(h); err != nil {
 		return err
 	}
-	what := "renew enclave/" + machine
-	for _, m := range postQuantumKeys(label, machine) {
-		what += ", add " + m
-	}
 	if err := nimble.Record("keys: "+what, "keys"); err != nil {
 		return err
 	}
-	cli.Say("the new key is the daily key now; the old one stays on this Mac until every host has the new one, at most until " + until.Format("2006-01-02"))
-	cli.Step("roll it out: nimble update all — the old key opens the hosts until they have the new one; then nimble removes it")
+	cli.Say("the new keys are in use now; the old ones stay on this Mac until every host has the new ones, at most until " + until.Format("2006-01-02"))
+	for _, p := range renewedPQ {
+		cli.Step("where " + nimble.Tilde(p) + " is a login key outside ssh (an access list), add its new public key there: " + nimble.Tilde(p) + ".pub")
+	}
+	cli.Step("roll it out: nimble update all — the old keys open the hosts until they have the new ones; then nimble removes them")
 	return nil
 }
 
@@ -398,17 +434,17 @@ func sshConfig(c *config.Config) {
 	}
 }
 
-// dropOldKey ends a handover early: it removes the old daily keys of label that this Mac
-// keeps. The hosts that don't have the new key yet can then only be reached with a YubiKey,
-// so nimble names them and asks first.
+// dropOldKey ends a handover early: it removes the old keys of label that this Mac keeps (the
+// daily key and the post-quantum keys). The hosts that don't have the new keys yet can then
+// only be reached with a YubiKey, so nimble names them and asks first.
 func dropOldKey(c *config.Config, label, key string) error {
-	old := keys.OldDailies(label)
+	old := keys.OldKeys(label)
 	if len(old) == 0 {
 		cli.Step("no old key is kept")
 		return keys.EndHandover(key)
 	}
 	for _, p := range old {
-		what := "the old daily key " + nimble.Tilde(p)
+		what := "the old key " + nimble.Tilde(p)
 		if e, ok := keys.SKKey(p); ok {
 			what += " and its P-256 key " + e.Label + " in the Secure Enclave"
 		}
@@ -426,11 +462,11 @@ func dropOldKey(c *config.Config, label, key string) error {
 			return errors.New("kept the old key — nimble update " + strings.Join(waiting, " ") + " first")
 		}
 	}
-	if err := keys.DropOldDaily(label); err != nil {
+	if err := keys.DropOldKeys(label); err != nil {
 		return err
 	}
 	sshConfig(c)
-	cli.Say("removed the old daily key")
+	cli.Say("removed the old keys")
 	return keys.EndHandover(key)
 }
 
@@ -532,6 +568,43 @@ func (pk macPQKey) make(label, machine string) bool {
 		return false
 	}
 	return added
+}
+
+// renew makes a new key for label in place of the one in use, which stays on this Mac as the
+// old key of the handover (ssh offers it after the new one), and puts the new public key into
+// keys/<kind>/ as machine. Without a key in use that nimble can use, it makes the key as make
+// does. It returns the change to keys/ ("renew <kind>/<machine>", "add …" or "") and whether
+// it renewed a key.
+func (pk macPQKey) renew(label, machine string) (string, bool) {
+	if _, err := pk.load(label); err != nil {
+		if pk.make(label, machine) {
+			return "add " + pk.kind + "/" + machine, false
+		}
+		return "", false
+	}
+	h, err := seal.EnclaveHelper()
+	if err != nil {
+		cli.Warn("the " + pk.typ + " key stays as it is: the enclave helper didn't build (xcode-select --install): " + err.Error())
+		return "", false
+	}
+	path := pk.path(label)
+	cli.Step("renewing the post-quantum key " + nimble.Tilde(path) + " (" + pk.typ + ": " + pk.how + ")")
+	if err := keys.MoveKey(path, path+".old"); err != nil {
+		cli.Warn("the " + pk.typ + " key stays as it is: " + err.Error())
+		return "", false
+	}
+	if err := pk.create(h, label, machine); err != nil {
+		cli.Warn("the " + pk.typ + " key stays as it is: " + err.Error())
+		if err := keys.MoveKey(path+".old", path); err != nil {
+			cli.Warn("the old " + pk.typ + " key is " + nimble.Tilde(path) + ".old now: " + err.Error())
+		}
+		return "", false
+	}
+	if _, err := addToRepo(path+".pub", pk.kind, machine); err != nil {
+		cli.Warn(pk.typ + " key: " + err.Error())
+		return "", false
+	}
+	return "renew " + pk.kind + "/" + machine, true
 }
 
 // addToRepo copies a public key into keys/<kind>/<name>.pub unless it is already trusted.

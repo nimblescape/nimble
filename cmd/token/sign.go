@@ -152,17 +152,21 @@ func localIdentities() []seal.AgentIdentity {
 		out = append(out, seal.AgentIdentity{Blob: blob, Comment: comment})
 	}
 	for _, l := range keys.LocalPQs() {
-		add(l.Blob(), keys.PQPath(l.Label)+".pub", "post-quantum key "+l.Label)
+		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+"post-quantum key "+l.Label)
 	}
 	for _, l := range keys.LocalMLDSA44s() {
-		add(l.Blob(), keys.MLDSA44Path(l.Label)+".pub", seal.MLDSA44Ed25519Type+" key "+l.Label)
+		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+seal.MLDSA44Ed25519Type+" key "+l.Label)
 	}
 	for _, l := range keys.LocalDailies() {
-		what := "daily key " + l.Label
-		if l.Old {
-			what = "old daily key " + l.Label
-		}
-		add(l.Blob(), l.Path()+".pub", what)
+		add(l.Blob(), l.Path()+".pub", oldOne(l.Old)+"daily key "+l.Label)
 	}
 	return out
+}
+
+// oldOne names the old key of a handover: "old " for it, "" for the key in use.
+func oldOne(old bool) string {
+	if old {
+		return "old "
+	}
+	return ""
 }
