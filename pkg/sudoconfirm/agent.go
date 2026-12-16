@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The messages of the SSH agent protocol (draft-ietf-sshm-ssh-agent) that the program uses.
@@ -31,24 +33,24 @@ func listIdentities(conn net.Conn) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &reader{b: answer}
-	if r.byte() != agentIdentitiesAnswer {
+	r := sshkey.NewReader(answer)
+	if r.Byte() != agentIdentitiesAnswer {
 		return nil, errors.New("the agent did not list its keys")
 	}
-	n := r.uint32()
-	if r.err != nil || n > maxIdentities {
+	n := r.Uint32()
+	if r.Err() != nil || n > maxIdentities {
 		return nil, fmt.Errorf("the agent lists %d keys, at most %d are read", n, maxIdentities)
 	}
 	ids := make([][]byte, 0, n)
 	for range n {
-		blob := r.string()
-		r.string() // the comment
-		if r.err != nil {
+		blob := r.String()
+		r.String() // the comment
+		if r.Err() != nil {
 			return nil, errors.New("the agent's list of keys is malformed")
 		}
 		ids = append(ids, blob)
 	}
-	if !r.done() {
+	if !r.Done() {
 		return nil, errors.New("the agent's list of keys is malformed")
 	}
 	return ids, nil
@@ -57,23 +59,23 @@ func listIdentities(conn net.Conn) ([][]byte, error) {
 // sign asks the agent to sign data with the key blob and returns the signature blob.
 func sign(conn net.Conn, blob, data []byte) ([]byte, error) {
 	req := []byte{agentSignRequest}
-	req = appendString(req, blob)
-	req = appendString(req, data)
+	req = sshkey.AppendString(req, blob)
+	req = sshkey.AppendString(req, data)
 	req = binary.BigEndian.AppendUint32(req, 0) // flags
 	answer, err := call(conn, req)
 	if err != nil {
 		return nil, err
 	}
-	r := &reader{b: answer}
-	switch r.byte() {
+	r := sshkey.NewReader(answer)
+	switch r.Byte() {
 	case agentSignResponse:
 	case agentFailure:
 		return nil, expect("the agent did not sign: the user declined, or the key is not usable")
 	default:
 		return nil, errors.New("the agent did not answer the sign request")
 	}
-	sig := r.string()
-	if !r.done() {
+	sig := r.String()
+	if !r.Done() {
 		return nil, errors.New("the agent's signature is malformed")
 	}
 	return sig, nil
@@ -81,7 +83,7 @@ func sign(conn net.Conn, blob, data []byte) ([]byte, error) {
 
 // call sends one request and reads its answer.
 func call(conn net.Conn, req []byte) ([]byte, error) {
-	if _, err := conn.Write(appendString(nil, req)); err != nil {
+	if _, err := conn.Write(sshkey.AppendString(nil, req)); err != nil {
 		return nil, fmt.Errorf("the agent: %w", err)
 	}
 	var head [4]byte

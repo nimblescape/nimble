@@ -9,6 +9,7 @@ import (
 
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // A YubiKey backup also has a post-quantum key, made on Linux (seal.YubiKeyPQ): an
@@ -74,7 +75,7 @@ func SaveYubiKeyPQ(name string, k seal.YubiKeyPQ) error {
 	if err := os.Chmod(YubiKeyPQPath(name)+".yubikey", 0o644); err != nil { // sealed: as the other inventory files
 		return err
 	}
-	return writePublic(YubiKeyPQPath(name)+".pub", seal.CompositeType, k.Public().Blob(), "yubikey-"+name) // as its Ed25519 key
+	return writePublic(YubiKeyPQPath(name)+".pub", sshkey.CompositeType, k.Public().Blob(), "yubikey-"+name) // as its Ed25519 key
 }
 
 // BackupHas reports whether a YubiKey backup has a key of one of types in the inventory (on a

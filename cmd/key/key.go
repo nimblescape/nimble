@@ -19,6 +19,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 	"github.com/spf13/cobra"
 )
 
@@ -476,7 +477,7 @@ type macPQKey struct {
 // macPQKeys are the post-quantum keys of a Mac, the highest standard first.
 var macPQKeys = []macPQKey{
 	{
-		kind: keys.KindPQ, typ: seal.CompositeType, path: keys.PQPath,
+		kind: keys.KindPQ, typ: sshkey.CompositeType, path: keys.PQPath,
 		how: "ML-DSA-87 in the Secure Enclave, P-384 sealed there with ML-KEM-1024 + P-256",
 		load: func(label string) (func(string) error, error) {
 			l, err := keys.LoadPQ(label)
@@ -491,7 +492,7 @@ var macPQKeys = []macPQKey{
 		},
 	},
 	{
-		kind: keys.KindMLDSA44, typ: seal.MLDSA44Ed25519Type, path: keys.MLDSA44Path,
+		kind: keys.KindMLDSA44, typ: sshkey.MLDSA44Ed25519Type, path: keys.MLDSA44Path,
 		how: "ML-DSA-44 + Ed25519, sealed in the Secure Enclave with ML-KEM-1024 + P-256",
 		load: func(label string) (func(string) error, error) {
 			l, err := keys.LoadMLDSA44(label)

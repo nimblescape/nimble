@@ -11,7 +11,7 @@ import (
 )
 
 // A post-quantum ssh key of a YubiKey on Linux is an ssh-mldsa87-p384 key, ML-DSA-87 +
-// ECDSA P-384, as a Mac's (composite.go), with two halves:
+// ECDSA P-384, as a Mac's (package sshkey), with two halves:
 //
 //   - P-384: the key in PIV slot 9a (authentication) of the YubiKey, made there; it never
 //     leaves the YubiKey, which signs with it after the PIV PIN and a touch.

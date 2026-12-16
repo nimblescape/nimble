@@ -24,6 +24,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // softKey stands in for a daily key: an Ed25519 key in memory, where the enclave helper
@@ -155,7 +156,7 @@ func TestSSHDAcceptsMLDSA44Ed25519(t *testing.T) {
 			return seal.SignMLDSA44Ed25519(key, pub, data)
 		},
 	}
-	sshdLogin(t, seal.MLDSA44Ed25519Type, "mldsa44-ed25519", pub.Blob(), s)
+	sshdLogin(t, sshkey.MLDSA44Ed25519Type, "mldsa44-ed25519", pub.Blob(), s)
 }
 
 // sshdLogin logs in to a local sshd that takes only keys of type typ (host key type hostType
@@ -282,7 +283,7 @@ func sshdLogin(t *testing.T, typ, hostType string, blob []byte, s signer) {
 type softPQ struct {
 	pq  *mldsa.PrivateKey
 	ec  *ecdsa.PrivateKey
-	key seal.CompositeKey
+	key sshkey.CompositeKey
 }
 
 func newSoftPQ(t *testing.T) softPQ {
@@ -299,7 +300,7 @@ func newSoftPQ(t *testing.T) softPQ {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return softPQ{pq: pq, ec: ec, key: seal.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}}
+	return softPQ{pq: pq, ec: ec, key: sshkey.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}}
 }
 
 // signer signs as the enclave helper does, and records the Touch ID reason.
@@ -308,8 +309,8 @@ func (k softPQ) signer(reasons *[]string) signer {
 		has: func(blob []byte) bool { return bytes.Equal(blob, k.key.Blob()) },
 		sign: func(_, data []byte, reason string) ([]byte, error) {
 			*reasons = append(*reasons, reason)
-			m := seal.CompositeMessage(data)
-			pqSig, err := k.pq.Sign(nil, m, &mldsa.Options{Context: seal.CompositeLabel})
+			m := sshkey.CompositeMessage(data)
+			pqSig, err := k.pq.Sign(nil, m, &mldsa.Options{Context: sshkey.CompositeLabel})
 			if err != nil {
 				return nil, err
 			}
@@ -321,7 +322,7 @@ func (k softPQ) signer(reasons *[]string) signer {
 			rs := make([]byte, 96)
 			r.FillBytes(rs[:48])
 			s.FillBytes(rs[48:])
-			return seal.CompositeSignature(pqSig, rs)
+			return sshkey.CompositeSignature(pqSig, rs)
 		},
 	}
 }
@@ -393,7 +394,7 @@ func TestYubiKeySigner(t *testing.T) {
 	if len(ids) != 2 || !bytes.Equal(ids[0].Blob, k.key.Blob()) || !bytes.Equal(ids[1].Blob, pub44.Blob()) || ids[0].Comment != "yubikey-safe" || ids[1].Comment != "yubikey-safe" {
 		t.Fatalf("identities %+v", ids)
 	}
-	if ks := yubikeySSHKeys(); ks[0].typ != seal.CompositeType || ks[1].typ != seal.MLDSA44Ed25519Type || !strings.Contains(ks[0].touches, "twice") || strings.Contains(ks[1].touches, "twice") {
+	if ks := yubikeySSHKeys(); ks[0].typ != sshkey.CompositeType || ks[1].typ != sshkey.MLDSA44Ed25519Type || !strings.Contains(ks[0].touches, "twice") || strings.Contains(ks[1].touches, "twice") {
 		t.Fatalf("keys %+v", ks)
 	}
 }

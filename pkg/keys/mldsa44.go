@@ -10,10 +10,11 @@ import (
 
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // Each Mac label and each YubiKey backup also has an ssh-mldsa44-ed25519 key (ML-DSA-44 +
-// Ed25519, seal.MLDSA44Ed25519Type), the level below ssh-mldsa87-p384: a host whose OpenSSH
+// Ed25519, sshkey.MLDSA44Ed25519Type), the level below ssh-mldsa87-p384: a host whose OpenSSH
 // has ssh-mldsa44-ed25519 but not ssh-mldsa87-p384 (OpenSSH 10.6) takes only these keys
 // (harden.SSHDUserKeys). Go makes the key and signs with it; the key is sealed.
 //
@@ -117,7 +118,7 @@ func SaveMLDSA44(label string, k seal.MLDSA44Ed25519HelperKey, comment string) e
 // WriteMLDSA44Public (re)writes the public key line of a local ssh-mldsa44-ed25519 key, unless
 // the file already holds this key.
 func WriteMLDSA44Public(l LocalMLDSA44, comment string) error {
-	return writePublic(l.Path()+".pub", seal.MLDSA44Ed25519Type, l.Blob(), comment)
+	return writePublic(l.Path()+".pub", sshkey.MLDSA44Ed25519Type, l.Blob(), comment)
 }
 
 // YubiKeyMLDSA44Path is the YubiKey name's ssh-mldsa44-ed25519 key in the inventory (without
@@ -172,5 +173,5 @@ func SaveYubiKeyMLDSA44(name string, k seal.YubiKeyMLDSA44Ed25519) error {
 	if err := os.Chmod(file, 0o644); err != nil {
 		return err
 	}
-	return writePublic(YubiKeyMLDSA44Path(name)+".pub", seal.MLDSA44Ed25519Type, k.Blob(), "yubikey-"+name)
+	return writePublic(YubiKeyMLDSA44Path(name)+".pub", sshkey.MLDSA44Ed25519Type, k.Blob(), "yubikey-"+name)
 }

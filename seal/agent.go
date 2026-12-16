@@ -9,6 +9,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The agent protocol extends the ssh agent protocol (draft-miller-ssh-agent) with two
@@ -65,38 +67,9 @@ func writeMessage(w io.Writer, msg []byte) error {
 	return err
 }
 
+// putString writes an SSH string to b (sshkey.AppendString).
 func putString(b *bytes.Buffer, s []byte) {
-	var n [4]byte
-	binary.BigEndian.PutUint32(n[:], uint32(len(s)))
-	b.Write(n[:])
-	b.Write(s)
-}
-
-// reader takes strings and integers off a message.
-type reader struct {
-	b   []byte
-	err error
-}
-
-func (r *reader) uint32() uint32 {
-	if r.err != nil || len(r.b) < 4 {
-		r.err = errors.New("short agent message")
-		return 0
-	}
-	v := binary.BigEndian.Uint32(r.b)
-	r.b = r.b[4:]
-	return v
-}
-
-func (r *reader) string() []byte {
-	n := r.uint32()
-	if r.err != nil || uint32(len(r.b)) < n {
-		r.err = errors.New("short agent message")
-		return nil
-	}
-	s := r.b[:n]
-	r.b = r.b[n:]
-	return s
+	b.Write(sshkey.AppendString(b.AvailableBuffer(), s))
 }
 
 // agentKey is one entry of the seal-keys answer.
@@ -139,10 +112,10 @@ func (o *agentOpener) has(r Recipient) bool {
 	if !o.listed {
 		o.listed = true
 		if answer, err := o.request(AgentKeysExtension, nil, 10*time.Second); err == nil && answer[0] == agentSuccess {
-			rd := &reader{b: answer[1:]}
-			for n := rd.uint32(); n > 0 && n < 1024 && rd.err == nil; n-- {
-				k := agentKey{kind: string(rd.string()), public: append([]byte(nil), rd.string()...)}
-				if rd.err == nil {
+			rd := sshkey.NewReader(answer[1:])
+			for n := rd.Uint32(); n > 0 && n < 1024 && rd.Err() == nil; n-- {
+				k := agentKey{kind: string(rd.String()), public: append([]byte(nil), rd.String()...)}
+				if rd.Err() == nil {
 					o.keys = append(o.keys, k)
 				}
 			}
@@ -167,16 +140,16 @@ func (o *agentOpener) kek(r Recipient, enc []byte, prompt string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	rd := &reader{b: answer[1:]}
+	rd := sshkey.NewReader(answer[1:])
 	switch answer[0] {
 	case agentSuccess:
-		kek := rd.string()
-		if rd.err != nil || len(kek) != 32 {
+		kek := rd.String()
+		if rd.Err() != nil || len(kek) != 32 {
 			return nil, errors.New("the agent sent a malformed answer")
 		}
 		return append([]byte(nil), kek...), nil
 	case agentExtensionFailure:
-		if msg := rd.string(); rd.err == nil && len(msg) > 0 {
+		if msg := rd.String(); rd.Err() == nil && len(msg) > 0 {
 			return nil, fmt.Errorf("the agent %w: %s", errRefused, msg)
 		}
 		return nil, fmt.Errorf("the agent %w", errRefused)
@@ -238,13 +211,13 @@ func withIdentities(answer []byte, extra []AgentIdentity) []byte {
 	var listed []AgentIdentity
 	switch {
 	case len(answer) > 0 && answer[0] == agentIdentitiesAnswer:
-		rd := &reader{b: answer[1:]}
-		n := rd.uint32()
-		for i := uint32(0); i < n && rd.err == nil; i++ {
-			blob, comment := rd.string(), rd.string()
+		rd := sshkey.NewReader(answer[1:])
+		n := rd.Uint32()
+		for i := uint32(0); i < n && rd.Err() == nil; i++ {
+			blob, comment := rd.String(), rd.String()
 			listed = append(listed, AgentIdentity{Blob: blob, Comment: string(comment)})
 		}
-		if rd.err != nil || len(rd.b) != 0 {
+		if !rd.Done() {
 			return answer
 		}
 	case len(answer) == 1 && answer[0] == agentFailure:
@@ -331,9 +304,9 @@ func ServeAgent(client net.Conn, opt AgentOptions) error {
 		}
 		var answer []byte
 		if msg[0] == agentcExtension {
-			rd := &reader{b: msg[1:]}
-			switch ext := string(rd.string()); {
-			case rd.err != nil:
+			rd := sshkey.NewReader(msg[1:])
+			switch ext := string(rd.String()); {
+			case rd.Err() != nil:
 				answer = []byte{agentFailure}
 			case ext == AgentKeysExtension:
 				answer = agentKeysAnswer(opt)
@@ -398,15 +371,15 @@ func agentKeysAnswer(opt AgentOptions) []byte {
 	return b.Bytes()
 }
 
-func agentKEKAnswer(rd *reader, opt AgentOptions, who string, logf func(string, ...any)) []byte {
+func agentKEKAnswer(rd *sshkey.Reader, opt AgentOptions, who string, logf func(string, ...any)) []byte {
 	fail := func(msg string) []byte {
 		var b bytes.Buffer
 		b.WriteByte(agentExtensionFailure)
 		putString(&b, []byte(msg))
 		return b.Bytes()
 	}
-	kind, public, handle, enc, prompt := string(rd.string()), rd.string(), rd.string(), rd.string(), string(rd.string())
-	if rd.err != nil || len(enc) != EncSize {
+	kind, public, handle, enc, prompt := string(rd.String()), rd.String(), rd.String(), rd.String(), string(rd.String())
+	if rd.Err() != nil || len(enc) != EncSize {
 		return fail("malformed request")
 	}
 	if len(prompt) > 200 {

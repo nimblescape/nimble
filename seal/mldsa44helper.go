@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The ssh-mldsa44-ed25519 key of a Mac (mldsa44.go): nimble makes it, the enclave helper seals
@@ -32,16 +34,18 @@ type MLDSA44Ed25519HelperKey struct {
 // Check reports an error for a key that the helper can't use.
 func (k MLDSA44Ed25519HelperKey) Check() error {
 	if len(k.SealerKey) == 0 || len(k.SealerKEMKey) == 0 || len(k.Sealed) != SealedMLDSA44Ed25519Size {
-		return errors.New("the sealed " + MLDSA44Ed25519Type + " key has the wrong form")
+		return errors.New("the sealed " + sshkey.MLDSA44Ed25519Type + " key has the wrong form")
 	}
-	if _, err := ParseMLDSA44Ed25519Key(k.Public().Blob()); err != nil {
+	if _, err := sshkey.ParseMLDSA44Ed25519Key(k.Public().Blob()); err != nil {
 		return err
 	}
 	return nil
 }
 
 // Public is the key's public part.
-func (k MLDSA44Ed25519HelperKey) Public() MLDSA44Ed25519Key { return splitMLDSA44Ed25519(k.PublicKey) }
+func (k MLDSA44Ed25519HelperKey) Public() sshkey.MLDSA44Ed25519Key {
+	return splitMLDSA44Ed25519(k.PublicKey)
+}
 
 // Blob is the key's ssh public key blob.
 func (k MLDSA44Ed25519HelperKey) Blob() []byte { return k.Public().Blob() }

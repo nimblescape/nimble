@@ -1,4 +1,4 @@
-package seal
+package sshkey
 
 import (
 	"bytes"
@@ -43,9 +43,9 @@ func (k testComposite) sign(t *testing.T, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs := make([]byte, 2*p384ScalarSize)
-	r.FillBytes(rs[:p384ScalarSize])
-	s.FillBytes(rs[p384ScalarSize:])
+	rs := make([]byte, 2*P384ScalarSize)
+	r.FillBytes(rs[:P384ScalarSize])
+	s.FillBytes(rs[P384ScalarSize:])
 	sig, err := CompositeSignature(pqSig, rs)
 	if err != nil {
 		t.Fatal(err)
@@ -207,17 +207,15 @@ func sshsig(t *testing.T, armored, msg, key []byte) (signed, sig []byte) {
 	if err != nil || !bytes.HasPrefix(raw, []byte("SSHSIG")) {
 		t.Fatalf("not an SSH SIGNATURE: %v", err)
 	}
-	rd := &reader{b: raw[6:]}
-	version, pk, namespace, reserved, hashAlg, sig := rd.uint32(), rd.string(), rd.string(), rd.string(), rd.string(), rd.string()
-	if rd.err != nil || len(rd.b) != 0 || version != 1 || string(hashAlg) != "sha512" || !bytes.Equal(pk, key) {
-		t.Fatalf("SSH SIGNATURE: version %d, hash %q, same key %v, %v", version, hashAlg, bytes.Equal(pk, key), rd.err)
+	rd := NewReader(raw[6:])
+	version, pk, namespace, reserved, hashAlg, sig := rd.Uint32(), rd.String(), rd.String(), rd.String(), rd.String(), rd.String()
+	if !rd.Done() || version != 1 || string(hashAlg) != "sha512" || !bytes.Equal(pk, key) {
+		t.Fatalf("SSH SIGNATURE: version %d, hash %q, same key %v, %v", version, hashAlg, bytes.Equal(pk, key), rd.Err())
 	}
 	h := sha512.Sum512(msg)
-	var b bytes.Buffer
-	b.WriteString("SSHSIG")
-	putString(&b, namespace)
-	putString(&b, reserved)
-	putString(&b, hashAlg)
-	putString(&b, h[:])
-	return b.Bytes(), sig
+	signed = []byte("SSHSIG")
+	signed = AppendString(signed, namespace)
+	signed = AppendString(signed, reserved)
+	signed = AppendString(signed, hashAlg)
+	return AppendString(signed, h[:]), sig
 }

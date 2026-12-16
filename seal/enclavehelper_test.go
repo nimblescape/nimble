@@ -15,6 +15,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // The test binary plays the enclave helper when fakeHelperEnv is set: the same requests and
@@ -187,7 +189,7 @@ func TestHelperSignUnseal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pq, ec, err := k.Public().keys()
+	pq, ec, err := k.Public().Keys()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +303,7 @@ func TestHelperMLDSA44Ed25519(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, err := ParseMLDSA44Ed25519Key(k.Blob())
+	pub, err := sshkey.ParseMLDSA44Ed25519Key(k.Blob())
 	if err != nil {
 		t.Fatal(err)
 	}

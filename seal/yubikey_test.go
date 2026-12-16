@@ -8,6 +8,7 @@ import (
 
 	"github.com/nimblescape/nimble/seal/internal/piv"
 	"github.com/nimblescape/nimble/seal/internal/piv/pivsim"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 func TestYubiKeyPQ(t *testing.T) {
@@ -158,7 +159,7 @@ func TestYubiKeyMLDSA44Ed25519(t *testing.T) {
 		t.Fatal("signed with a changed sealed key")
 	}
 	bad = k
-	bad.PublicKey = joinMLDSA44Ed25519(MLDSA44Ed25519Key{MLDSA: k.Public().MLDSA, Ed25519: pq.KEMPublic[:32]})
+	bad.PublicKey = joinMLDSA44Ed25519(sshkey.MLDSA44Ed25519Key{MLDSA: k.Public().MLDSA, Ed25519: pq.KEMPublic[:32]})
 	if _, err := signYubiKeyMLDSA44(c, bad, pin, hmac, data); err == nil {
 		t.Fatal("signed for another public key")
 	}

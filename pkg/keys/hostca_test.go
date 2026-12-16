@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 func TestParseHostCA(t *testing.T) {
@@ -135,5 +137,34 @@ func TestHostCert(t *testing.T) {
 	}
 	if _, err := ParseHostCert(string(host)); err == nil {
 		t.Error("a plain key read as a certificate")
+	}
+}
+
+// A principal list that ends in the middle of a length is refused, and the read stops.
+func TestHostCertShortPrincipals(t *testing.T) {
+	str := sshkey.AppendString
+	b := str(nil, []byte(CertTypeEd25519))
+	b = str(b, make([]byte, 32))          // nonce
+	b = str(b, make([]byte, 32))          // key
+	b = append(b, 0, 0, 0, 0, 0, 0, 0, 1) // serial
+	b = append(b, 0, 0, 0, 2)             // host certificate
+	b = str(b, []byte("grizzly"))         // key ID
+	b = str(b, []byte{0, 0, 0})           // principals: 3 bytes, no whole length
+	b = append(b, make([]byte, 16)...)    // valid after, valid before
+	b = str(str(str(b, nil), nil), nil)   // critical options, extensions, reserved
+	b = str(b, []byte("ca"))              // CA key
+	b = str(b, []byte("sig"))             // signature
+	done := make(chan error, 1)
+	go func() {
+		_, err := ParseHostCert(CertTypeEd25519 + " " + base64.StdEncoding.EncodeToString(b))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "principals") {
+			t.Fatalf("short principals: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ParseHostCert does not stop on short principals")
 	}
 }

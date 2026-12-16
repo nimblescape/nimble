@@ -2,11 +2,11 @@ package seal
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"sync"
 	"time"
 
 	"github.com/nimblescape/nimble/seal/internal/macos"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // Grants let nimble agent open a token again without asking: after one use confirmed with
@@ -49,10 +49,7 @@ func (g *Grants) slice() time.Duration {
 func grantKey(kind string, public, handle, enc []byte) [32]byte {
 	h := sha256.New()
 	for _, part := range [][]byte{[]byte(kind), public, handle, enc} {
-		var n [4]byte
-		binary.BigEndian.PutUint32(n[:], uint32(len(part)))
-		h.Write(n[:])
-		h.Write(part)
+		h.Write(sshkey.AppendString(nil, part))
 	}
 	var k [32]byte
 	copy(k[:], h.Sum(nil))

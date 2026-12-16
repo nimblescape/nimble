@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 // Who asks for a key: the Touch ID dialog for a sealed token names the token and who asks
@@ -262,36 +262,23 @@ func signReason(data []byte, who string) string {
 
 // twoStrings reads two ssh strings (uint32 length, bytes).
 func twoStrings(b []byte) ([]byte, []byte, bool) {
-	var out [2][]byte
-	for i := range out {
-		if len(b) < 4 {
-			return nil, nil, false
-		}
-		n := binary.BigEndian.Uint32(b)
-		if uint64(len(b)-4) < uint64(n) {
-			return nil, nil, false
-		}
-		out[i], b = b[4:4+n], b[4+n:]
+	r := sshkey.NewReader(b)
+	first, second := r.String(), r.String()
+	if r.Err() != nil {
+		return nil, nil, false
 	}
-	return out[0], out[1], true
+	return first, second, true
 }
 
 // loginUser reads the data of an ssh public key login (session id, SSH_MSG_USERAUTH_REQUEST,
 // user, service, "publickey", …) and returns the user.
 func loginUser(data []byte) (string, bool) {
-	if len(data) < 4 {
-		return "", false
-	}
-	n := binary.BigEndian.Uint32(data)
-	if uint64(len(data)-4) < uint64(n)+1 {
-		return "", false
-	}
-	rest := data[4+n:]
-	if rest[0] != 50 { // SSH_MSG_USERAUTH_REQUEST
-		return "", false
-	}
-	user, service, ok := twoStrings(rest[1:])
-	if !ok || string(service) != "ssh-connection" {
+	const userauthRequest = 50 // SSH_MSG_USERAUTH_REQUEST
+	r := sshkey.NewReader(data)
+	r.String() // session id
+	msg := r.Byte()
+	user, service := r.String(), r.String()
+	if r.Err() != nil || msg != userauthRequest || string(service) != "ssh-connection" {
 		return "", false
 	}
 	return string(user), true
@@ -333,7 +320,7 @@ func keyName(blob []byte) string {
 	}
 	for _, l := range keys.LocalMLDSA44s() {
 		if bytes.Equal(l.Blob(), blob) {
-			return "the " + oldOne(l.Old) + seal.MLDSA44Ed25519Type + " key " + l.Label
+			return "the " + oldOne(l.Old) + sshkey.MLDSA44Ed25519Type + " key " + l.Label
 		}
 	}
 	yubis, _ := filepath.Glob(nimble.RepoFile("keys", "yubikey", "*.pub"))

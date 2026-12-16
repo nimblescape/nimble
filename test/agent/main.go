@@ -19,7 +19,6 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,6 +29,7 @@ import (
 	"sync"
 
 	"github.com/nimblescape/nimble/seal"
+	"github.com/nimblescape/nimble/seal/sshkey"
 )
 
 const (
@@ -101,7 +101,7 @@ func serve(c net.Conn, keys []key, note func(string)) {
 		if _, err := io.ReadFull(c, req); err != nil {
 			return
 		}
-		if _, err := c.Write(appendString(nil, answer(req, keys, note))); err != nil {
+		if _, err := c.Write(sshkey.AppendString(nil, answer(req, keys, note))); err != nil {
 			return
 		}
 	}
@@ -113,16 +113,13 @@ func answer(req []byte, keys []key, note func(string)) []byte {
 		note("list")
 		ans := binary.BigEndian.AppendUint32([]byte{agentIdentitiesAnswer}, uint32(len(keys)))
 		for _, k := range keys {
-			ans = appendString(appendString(ans, k.blob), []byte("host-test-agent"))
+			ans = sshkey.AppendString(sshkey.AppendString(ans, k.blob), []byte("host-test-agent"))
 		}
 		return ans
 	case agentSignRequest:
-		blob, rest, err := readString(req[1:])
-		if err != nil {
-			break
-		}
-		data, _, err := readString(rest)
-		if err != nil {
+		r := sshkey.NewReader(req[1:])
+		blob, data := r.String(), r.String()
+		if r.Err() != nil {
 			break
 		}
 		for _, k := range keys {
@@ -133,7 +130,7 @@ func answer(req []byte, keys []key, note func(string)) []byte {
 					break
 				}
 				note("sign " + k.typ)
-				return appendString([]byte{agentSignResponse}, sig)
+				return sshkey.AppendString([]byte{agentSignResponse}, sig)
 			}
 		}
 	}
@@ -153,10 +150,10 @@ func mldsa87P384() key {
 	if err != nil {
 		log.Fatal(err)
 	}
-	pub := seal.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}
-	return key{seal.CompositeType, pub.Blob(), func(data []byte) ([]byte, error) {
-		m := seal.CompositeMessage(data)
-		pqSig, err := pq.Sign(nil, m, &mldsa.Options{Context: seal.CompositeLabel})
+	pub := sshkey.CompositeKey{MLDSA: pq.PublicKey().Bytes(), P384: q}
+	return key{sshkey.CompositeType, pub.Blob(), func(data []byte) ([]byte, error) {
+		m := sshkey.CompositeMessage(data)
+		pqSig, err := pq.Sign(nil, m, &mldsa.Options{Context: sshkey.CompositeLabel})
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +165,7 @@ func mldsa87P384() key {
 		rs := make([]byte, 96)
 		r.FillBytes(rs[:48])
 		s.FillBytes(rs[48:])
-		return seal.CompositeSignature(pqSig, rs)
+		return sshkey.CompositeSignature(pqSig, rs)
 	}}
 }
 
@@ -181,19 +178,7 @@ func mldsa44Ed25519() key {
 	if err != nil {
 		log.Fatal(err)
 	}
-	return key{seal.MLDSA44Ed25519Type, pub.Blob(), func(data []byte) ([]byte, error) {
+	return key{sshkey.MLDSA44Ed25519Type, pub.Blob(), func(data []byte) ([]byte, error) {
 		return seal.SignMLDSA44Ed25519(priv, pub, data)
 	}}
-}
-
-func appendString(b, s []byte) []byte {
-	return append(binary.BigEndian.AppendUint32(b, uint32(len(s))), s...)
-}
-
-func readString(b []byte) ([]byte, []byte, error) {
-	if len(b) < 4 || uint64(len(b)-4) < uint64(binary.BigEndian.Uint32(b)) {
-		return nil, nil, errors.New("short data")
-	}
-	n := binary.BigEndian.Uint32(b)
-	return b[4 : 4+n], b[4+n:], nil
 }
