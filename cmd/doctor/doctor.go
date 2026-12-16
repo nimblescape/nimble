@@ -17,6 +17,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/setup"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
 	"github.com/spf13/cobra"
 )
@@ -214,7 +215,7 @@ func debian(r *cli.Report) {
 	} else {
 		r.Bad("sshd", "not hardened — nimble init")
 	}
-	pamRssh(r)
+	sudoConfirm(r)
 	if nimble.Exists("/etc/security/authorized_keys/" + u + ".keys") {
 		r.OK("sudo keys", "/etc/security/authorized_keys/"+u+".keys")
 	} else {
@@ -265,29 +266,25 @@ func debian(r *cli.Report) {
 	}
 }
 
-// pamRssh checks that the module is installed and sudo's PAM files (also the one of sudo -i)
-// have an active line for it.
-func pamRssh(r *cli.Report) {
-	mods, _ := filepath.Glob("/usr/lib/*/security/libpam_rssh.so")
-	if len(mods) == 0 {
-		mods, _ = filepath.Glob("/lib/*/security/libpam_rssh.so")
-	}
-	if len(mods) == 0 {
+// sudoConfirm checks that the program that confirms sudo is installed and sudo's PAM files
+// (also the one of sudo -i) start it before the password.
+func sudoConfirm(r *cli.Report) {
+	if !nimble.Exists(sudoconfirm.Path) {
 		r.Bad("sudo with hardware key", "not set up — nimble init")
 		return
 	}
 	for _, file := range harden.SudoPAMFiles() {
-		if harden.PamLine(nimble.ReadTrim(file), "libpam_rssh.so") < 0 {
-			r.Bad("sudo with hardware key", file+" has no pam_rssh line — nimble update")
+		if p := harden.SudoConfirmProblem(nimble.ReadTrim(file)); p != "" {
+			r.Bad("sudo with hardware key", file+" "+p+" — nimble update")
 			return
 		}
 	}
-	r.OK("sudo with hardware key", "pam_rssh enabled")
+	r.OK("sudo with hardware key", sudoconfirm.Name+" through pam_exec")
 }
 
 // debianSudo checks a host hardened at level sudo: only sudo with the hardware key.
 func debianSudo(r *cli.Report, u string) {
-	pamRssh(r)
+	sudoConfirm(r)
 	if nimble.Exists("/etc/security/authorized_keys/" + u + ".keys") {
 		r.OK("sudo keys", "/etc/security/authorized_keys/"+u+".keys")
 	} else {

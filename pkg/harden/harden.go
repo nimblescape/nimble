@@ -3,15 +3,15 @@
 //   - root cannot log in at all: root password locked, no root login over SSH
 //   - SSH accepts keys only; the keys in keys/ are authorized for the user
 //   - only the user may sudo; sudo is confirmed with a hardware key through the
-//     forwarded SSH agent (pam_rssh), and falls back to the user's password without one
+//     forwarded SSH agent (package sudoconfirm, started by pam_exec), and falls back to
+//     the user's password without one
 //
 // It runs as root and is safe to re-run; it also syncs added or removed keys. Which keys
 // a host trusts depends on its administration domain (see package keys).
 package harden
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -19,7 +19,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,11 +29,11 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 )
 
 const (
-	sudoKeysDir  = "/etc/security/authorized_keys"         // root-owned: the user can't add sudo keys
-	pamMarker    = "/usr/local/share/pam_rssh.version"     // "<version> <sha256 of the module>"
+	sudoKeysDir  = sudoconfirm.KeyDir                      // root-owned: the user can't add sudo keys
 	sshdConf     = "/etc/ssh/sshd_config.d/10-nimble.conf" // before 50-cloud-init.conf; first value wins
 	sudoersConf  = "/etc/sudoers.d/10-nimble"
 	sudoPAM      = "/etc/pam.d/sudo"
@@ -91,17 +90,18 @@ func Run(userName, as string) error {
 	if err := authorizedKeys(u, login); err != nil {
 		return err
 	}
-	if err := pamRssh(); err != nil { // 2. the module (built before anything else changes)
+	if err := sudoConfirm(); err != nil { // 2. the program that confirms sudo, before anything else changes
 		return err
 	}
+	sudoKeyLines := SudoKeys(append(trusted, postQuantum(d)...))
 	if level == "sudo" { // nothing else: sshd, root and the other accounts stay as they are
-		if err := sudoKeys(userName, OfTypes(trusted, Ed25519)); err != nil {
+		if err := sudoKeys(userName, sudoKeyLines); err != nil {
 			return err
 		}
 		return report(AuditLevel(userName, nil, level, ""))
 	}
 	allowed := h.SudoAllowed
-	if err := sudo(userName, OfTypes(trusted, Ed25519), allowed); err != nil { // 3. sudo via a hardware key (Ed25519: pam_rssh has no ML-DSA), only this user (and sudoAllowed)
+	if err := sudo(userName, sudoKeyLines, allowed); err != nil { // 3. sudo via a hardware key, only this user (and sudoAllowed)
 		return err
 	}
 	if nimble.Field(nimble.Output("passwd", "-S", "root"), 1) != "L" { // 4. root
@@ -130,7 +130,7 @@ func postQuantum(d config.Domain) []string {
 }
 
 // loginKeys keeps the lines of the highest standard sshd here takes (LoginKeys) and says so.
-// Only the login: pam_rssh (sudo) gets the Ed25519 keys.
+// Only the login: sudo gets its keys from SudoKeys.
 func loginKeys(lines []string) ([]string, error) {
 	known, err := sshKnows()
 	if err != nil {
@@ -345,86 +345,58 @@ func userPath(path string, data []byte, perm os.FileMode, uid, gid int) error {
 	return f.Chown(uid, gid)
 }
 
-// pamLoads makes sure the module loads: it needs libpam, a glibc as new as Debian 12's and
-// OpenSSL 3. A release that moved on to a newer OpenSSL (Ubuntu 26.10: OpenSSL 4) still
-// packages OpenSSL 3; that package is installed then, and the distribution keeps it patched.
-func pamLoads(module string) error {
-	missing := lddMissing(module)
-	if needsOpenSSL3(missing) {
-		cli.Say("OpenSSL 3 for pam_rssh: this release's own OpenSSL is newer")
-		if _, err := nimble.AptInstall("libssl3t64"); err != nil {
-			if _, err2 := nimble.AptInstall("libssl3"); err2 != nil {
-				return fmt.Errorf("pam_rssh needs OpenSSL 3, and this release has no package for it: %v; %v", err, err2)
-			}
-		}
-		missing = lddMissing(module)
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("pam_rssh can't load on this system (nimble supports Debian 12 or newer and Ubuntu 24.04 or newer): %s", strings.Join(missing, "; "))
-	}
-	return nil
-}
-
-// lddMissing lists the libraries a shared object needs that the system doesn't have.
-func lddMissing(so string) []string {
-	var missing []string
-	for _, l := range nimble.Lines(nimble.OutputC("ldd", so)) {
-		if strings.Contains(l, "not found") {
-			missing = append(missing, strings.TrimSpace(l))
-		}
-	}
-	return missing
-}
-
-// needsOpenSSL3 reports whether OpenSSL 3's libraries are among the missing ones.
-func needsOpenSSL3(missing []string) bool {
-	for _, m := range missing {
-		if strings.HasPrefix(m, "libssl.so.3 ") || strings.HasPrefix(m, "libcrypto.so.3 ") {
-			return true
-		}
-	}
-	return false
-}
-
-// pamRssh installs the pam_rssh module this nimble ships (module.go): nothing is built
-// or downloaded on the host.
-func pamRssh() error {
-	if len(pamModule) == 0 {
-		return fmt.Errorf("this nimble carries no pam_rssh module for %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	pamDir := ""
-	if m, _ := filepath.Glob("/usr/lib/*/security/pam_unix.so"); len(m) > 0 {
-		pamDir = filepath.Dir(m[0])
-	} else if m, _ := filepath.Glob("/lib/*/security/pam_unix.so"); len(m) > 0 {
-		pamDir = filepath.Dir(m[0])
-	}
-	if pamDir == "" {
-		return errors.New("PAM module directory not found")
-	}
-	module := filepath.Join(pamDir, "libpam_rssh.so")
-	sum := sha256.Sum256(pamModule)
-	marker := PamVersion() + " " + hex.EncodeToString(sum[:]) + "\n"
-	if cur, err := os.ReadFile(module); err != nil || sha256.Sum256(cur) != sum {
-		cli.Say("pam_rssh " + PamVersion() + " (sudo confirmed with a hardware key)")
-		// a new file renamed into place: a sudo that is running keeps the module it has loaded
-		if err := replaceFile(module, pamModule, 0o644); err != nil {
-			return err
-		}
-	}
-	// every run: a release upgrade can take a library away
-	if err := pamLoads(module); err != nil {
+// sudoConfirm installs the program that confirms sudo (package sudoconfirm): a root-owned
+// copy of this nimble at sudoconfirm.Path, which pam_exec starts under that name. Nothing is
+// built or downloaded on the host.
+func sudoConfirm() error {
+	self, err := os.Executable()
+	if err != nil {
 		return err
 	}
-	if nimble.ReadTrim(pamMarker)+"\n" == marker {
+	want, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	if cur, err := os.ReadFile(sudoconfirm.Path); err == nil && bytes.Equal(cur, want) {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(pamMarker), 0o755); err != nil {
+	cli.Say("sudo confirmed with a hardware key → " + sudoconfirm.Path)
+	if err := os.MkdirAll(filepath.Dir(sudoconfirm.Path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(pamMarker, []byte(marker), 0o644)
+	if err := sudoconfirm.RootOwned(filepath.Dir(sudoconfirm.Path)); err != nil {
+		return err
+	}
+	// a new file renamed into place: a sudo that is running keeps the program it started
+	return replaceFile(sudoconfirm.Path, want, 0o755)
 }
 
-// sudo: keys for pam_rssh, the PAM line, agent socket for sudo, only this user in group sudo.
+// SudoConfirmLine is the PAM line that asks the program first, through pam_exec (Linux-PAM):
+// quiet and quiet_log because the program logs its own reasons, seteuid so that it runs with
+// root's real user ID, type=auth so that only the authentication starts it.
+const SudoConfirmLine = "auth sufficient pam_exec.so quiet quiet_log seteuid type=auth " + sudoconfirm.Path
+
+// pamRsshModule is the PAM module nimble shipped before its own program: harden takes its
+// lines out of sudo's PAM files and then removes it (removePamRssh).
+const pamRsshModule = "libpam_rssh.so"
+
+// removePamRssh removes the pam_rssh module and its marker, once no PAM file of sudo names it.
+func removePamRssh() {
+	for _, file := range SudoPAMFiles() {
+		if PamLine(nimble.ReadTrim(file), pamRsshModule) >= 0 {
+			return
+		}
+	}
+	old, _ := filepath.Glob("/usr/lib/*/security/" + pamRsshModule)
+	more, _ := filepath.Glob("/lib/*/security/" + pamRsshModule)
+	for _, f := range append(append(old, more...), "/usr/local/share/pam_rssh.version") {
+		if err := os.Remove(f); err == nil {
+			cli.Say("removed " + f + " (pam_rssh: nimble confirms sudo itself now)")
+		}
+	}
+}
+
+// sudo: the sudo keys, the PAM line, agent socket for sudo, only this user in group sudo.
 func sudo(userName string, keys, allowed []string) error {
 	if err := sudoKeys(userName, keys); err != nil {
 		return err
@@ -443,43 +415,47 @@ func SudoPAMFiles() []string {
 	return files
 }
 
-// pamRsshLine puts the pam_rssh line into a PAM file of sudo, before its normal password check
-// (`sufficient`: an agent signature is enough, else the password). The file's original is kept
-// as FILE.before-nimble, from the first change.
-func pamRsshLine(file string) error {
+// sudoConfirmLine puts SudoConfirmLine into a PAM file of sudo, before its normal password
+// check (`sufficient`: an agent signature is enough, else the password). The file's original
+// is kept as FILE.before-nimble, from the first change.
+func sudoConfirmLine(file string) error {
 	pam := nimble.ReadTrim(file)
-	next, changed, err := WithPamRssh(pam, sudoKeysDir)
+	next, changed, err := WithSudoConfirm(pam)
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
 	if !changed {
 		return nil
 	}
-	cli.Say("sudo: confirmed with a hardware key through the forwarded agent (pam_rssh) → " + file)
+	cli.Say("sudo: confirmed with a hardware key through the forwarded agent → " + file)
 	if !nimble.Exists(file + ".before-nimble") {
 		_ = os.WriteFile(file+".before-nimble", []byte(pam+"\n"), 0o644)
 	}
 	return replaceFile(file, []byte(next+"\n"), 0o644)
 }
 
-// WithPamRssh is a PAM file of sudo with the pam_rssh line before its `@include common-auth`
-// line, the sudo keys in keyDir; changed is false when the file has an active pam_rssh line
-// already.
-func WithPamRssh(pam, keyDir string) (out string, changed bool, err error) {
-	if PamLine(pam, "libpam_rssh.so") >= 0 {
-		return pam, false, nil
+// WithSudoConfirm is a PAM file of sudo with SudoConfirmLine right before its
+// `@include common-auth` line, and without the active lines of pam_rssh, which nimble used
+// before. changed is false when the file is like that already.
+func WithSudoConfirm(pam string) (out string, changed bool, err error) {
+	var lines []string
+	for _, l := range strings.Split(pam, "\n") {
+		if PamLine(l, pamRsshModule) == 0 || strings.TrimSpace(l) == SudoConfirmLine {
+			continue
+		}
+		lines = append(lines, l)
 	}
-	at := PamLine(pam, "@include common-auth")
+	at := PamLine(strings.Join(lines, "\n"), "@include common-auth")
 	if at < 0 {
 		return "", false, errors.New("no @include common-auth line")
 	}
-	line := "auth sufficient libpam_rssh.so auth_key_file=" + keyDir + "/${user}.keys"
-	lines := strings.Split(pam, "\n")
-	lines = append(lines[:at], append([]string{line}, lines[at:]...)...)
-	return strings.Join(lines, "\n"), true, nil
+	lines = slices.Insert(lines, at, SudoConfirmLine)
+	out = strings.Join(lines, "\n")
+	return out, out != pam, nil
 }
 
-// sudoKeys: the root-owned sudo keys, pam_rssh in sudo's PAM files, the agent socket for sudo.
+// sudoKeys: the root-owned sudo keys, the confirmation in sudo's PAM files, the agent socket
+// for the commands that sudo runs.
 func sudoKeys(userName string, keys []string) error {
 	if err := os.MkdirAll(sudoKeysDir, 0o755); err != nil {
 		return err
@@ -494,12 +470,13 @@ func sudoKeys(userName string, keys []string) error {
 	}
 
 	for _, file := range SudoPAMFiles() {
-		if err := pamRsshLine(file); err != nil {
+		if err := sudoConfirmLine(file); err != nil {
 			return err
 		}
 	}
+	removePamRssh()
 
-	sudoers := "# managed by nimble harden\n# pam_rssh needs the forwarded agent socket to confirm sudo with a hardware key\nDefaults env_keep += \"SSH_AUTH_SOCK\"\n"
+	sudoers := "# managed by nimble harden\n# commands that sudo runs, such as nimble, use the forwarded agent socket\nDefaults env_keep += \"SSH_AUTH_SOCK\"\n"
 	if nimble.ReadTrim(sudoersConf)+"\n" != sudoers {
 		tmp := sudoersConf + ".tmp"
 		if err := os.WriteFile(tmp, []byte(sudoers), 0o440); err != nil {
@@ -674,8 +651,18 @@ var (
 	}
 )
 
-// Ed25519 is the level of SSHDUserKeys that pam_rssh takes for sudo: it has no ML-DSA.
+// Ed25519 is the lowest level of SSHDUserKeys.
 var Ed25519 = SSHDUserKeys[len(SSHDUserKeys)-1]
+
+// SudoKeys returns the lines of the sudo keys: the keys of the highest level of SSHDUserKeys
+// that lines have, of the types the sudo confirmation takes (sudoconfirm.Types), as the login
+// takes only the highest standard. It does not depend on the host's OpenSSH: nimble checks
+// the signatures itself.
+func SudoKeys(lines []string) []string {
+	has := func(name string) bool { return len(OfTypes(lines, []string{name})) > 0 }
+	takes := func(name string) bool { return slices.Contains(sudoconfirm.Types, name) }
+	return OfTypes(lines, highest(SSHDUserKeys, has, takes))
+}
 
 // highest returns the first level whose first type has says the host has, with only the
 // names known says its OpenSSH knows; nil if there is none.

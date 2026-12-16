@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nimblescape/nimble/pkg/keys"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
 )
 
@@ -83,7 +84,7 @@ func verifyEd25519(t *testing.T, k softKey, sig, data []byte) {
 // ID dialog saying what for; one for another key goes on to macOS's agent.
 func TestSignFor(t *testing.T) {
 	k := newSoftKey(t)
-	data := []byte("data to sign")
+	data := sudoconfirm.SignedData(make([]byte, 32), "swan", "debian")
 	req := append(append([]byte{agentcSignRequest}, sshString(k.blob)...), append(sshString(data), 0, 0, 0, 0)...)
 	var log, reasons []string
 	answer := signFor(req, "ssh to swan in iTerm", func(s string) { log = append(log, s) }, k.signer(&reasons))
@@ -120,7 +121,8 @@ func TestSignReason(t *testing.T) {
 		who, want string
 	}{
 		{login, "ssh to swan in iTerm", "log in as debian\nfor ssh to swan in iTerm"},
-		{[]byte("pam_rssh challenge"), "ssh to swan for nimble update", "confirm sudo\nfor ssh to swan for nimble update"},
+		{sudoconfirm.SignedData(make([]byte, 32), "swan", "debian"), "ssh to swan for nimble update", "confirm sudo\nfor ssh to swan for nimble update"},
+		{[]byte("challenge"), "ssh to swan", "sign\nfor ssh to swan"},
 		{[]byte("x"), "git in iTerm", "sign\nfor git in iTerm"},
 	} {
 		if got := signReason(tc.data, tc.who); got != tc.want {

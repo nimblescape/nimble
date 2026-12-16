@@ -16,6 +16,7 @@ import (
 
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 )
 
 // Finding is one result of the audit.
@@ -370,14 +371,44 @@ func SudoAllowed(out string) bool {
 	return strings.Contains(out, "may run the following commands")
 }
 
-// PamRsshProblem says what is wrong with pam_rssh in a PAM file of sudo ("" for nothing): it
-// needs an active line, before common-auth, so that the hardware key comes before the password.
-func PamRsshProblem(pam string) string {
-	switch rssh, common := PamLine(pam, "libpam_rssh.so"), PamLine(pam, "common-auth"); {
-	case rssh < 0:
-		return "has no active pam_rssh line"
-	case common >= 0 && rssh > common:
-		return "has pam_rssh after common-auth"
+// SudoConfirmProblem says what is wrong with the sudo confirmation in a PAM file of sudo (""
+// for nothing): it needs SudoConfirmLine, before common-auth, so that the hardware key comes
+// before the password, and no active line of pam_rssh.
+func SudoConfirmProblem(pam string) string {
+	at, common := -1, PamLine(pam, "common-auth")
+	for i, l := range strings.Split(pam, "\n") {
+		if strings.TrimSpace(l) == SudoConfirmLine {
+			at = i
+			break
+		}
+	}
+	switch {
+	case at < 0:
+		return "has no line for " + sudoconfirm.Name
+	case common >= 0 && at > common:
+		return "asks " + sudoconfirm.Name + " after common-auth"
+	case PamLine(pam, pamRsshModule) >= 0:
+		return "still has a pam_rssh line"
+	}
+	return ""
+}
+
+// sudoConfirmProgram says what is wrong with the program that confirms sudo ("" for
+// nothing): root must own it and its folder, and it must be this nimble.
+func sudoConfirmProgram() string {
+	for _, p := range []string{filepath.Dir(sudoconfirm.Path), sudoconfirm.Path} {
+		if err := sudoconfirm.RootOwned(p); err != nil {
+			return err.Error()
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err.Error()
+	}
+	want, err1 := os.ReadFile(self)
+	have, err2 := os.ReadFile(sudoconfirm.Path)
+	if err1 != nil || err2 != nil || !bytes.Equal(want, have) {
+		return sudoconfirm.Path + " is not this nimble: nimble update"
 	}
 	return ""
 }
@@ -409,20 +440,23 @@ func nopasswdFiles() string {
 	return strings.Join(hits, "; ")
 }
 
-// sudoAudit checks the sudo part: pam_rssh first in sudo's PAM files, nothing letting
-// authentication pass by itself, the root-owned sudo keys.
+// sudoAudit checks the sudo part: the hardware key first in sudo's PAM files, nothing
+// letting authentication pass by itself, the root-owned program and sudo keys.
 func sudoAudit(admin string) []Finding {
 	var f []Finding
 	add := func(ok bool, name, detail string) { f = append(f, Finding{ok, name, detail}) }
-	// PAM: sudo (also sudo -i) asks pam_rssh first, and nothing lets authentication pass by itself
+	// PAM: sudo (also sudo -i) asks the hardware key first, and nothing lets authentication pass by itself
 	sudoFiles := SudoPAMFiles()
 	for _, file := range sudoFiles {
-		if problem := PamRsshProblem(nimble.ReadTrim(file)); problem != "" {
+		if problem := SudoConfirmProblem(nimble.ReadTrim(file)); problem != "" {
 			add(false, "PAM", file+" "+problem)
 		}
 	}
+	if problem := sudoConfirmProgram(); problem != "" {
+		add(false, "PAM", problem)
+	}
 	if !hasBad(f, "PAM") {
-		add(true, "PAM", "sudo: pam_rssh, then the password ("+strings.Join(sudoFiles, ", ")+")")
+		add(true, "PAM", "sudo: the hardware key ("+sudoconfirm.Name+"), then the password ("+strings.Join(sudoFiles, ", ")+")")
 	}
 	for _, file := range append(sudoFiles, "/etc/pam.d/common-auth", "/etc/pam.d/sshd", "/etc/pam.d/su") {
 		if l := PermitAll(nimble.ReadTrim(file)); l != "" {

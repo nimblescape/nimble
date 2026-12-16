@@ -15,6 +15,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
 )
 
@@ -230,9 +231,8 @@ func sshHost(args []string) string {
 	return ""
 }
 
-// signRequest is the line for an ssh signature request (SSH_AGENTC_SIGN_REQUEST): a login
-// names the user, any other signature through an ssh session is sudo on that host (pam_rssh)
-// or git over ssh. "" for other requests.
+// signRequest is the line for an ssh signature request (SSH_AGENTC_SIGN_REQUEST): what the
+// data is (signReason) and the key. "" for other requests.
 func signRequest(msg []byte, who string) string {
 	const signRequestType = 13
 	if len(msg) == 0 || msg[0] != signRequestType {
@@ -246,13 +246,15 @@ func signRequest(msg []byte, who string) string {
 }
 
 // signReason is the Touch ID dialog's reason for a signature, after macOS's "nimble-enclave is
-// trying to": what (a login names the user; any other signature through an ssh session is
-// pam_rssh's sudo confirmation, or git over ssh), then on a line of its own who asks.
+// trying to": what, then on a line of its own who asks. The data names what: the data of an
+// ssh login names the user, the data of nimble-sudo-confirm on a host (sudoconfirm.SignedData)
+// is a sudo confirmation, and any other data (git, a file) is only "sign". The host and the
+// user of a sudo confirmation are inside a hash, so the line of who asks names the host.
 func signReason(data []byte, who string) string {
 	what := "sign"
 	if user, ok := loginUser(data); ok {
 		what = "log in as " + user
-	} else if strings.HasPrefix(who, "ssh to ") {
+	} else if sudoconfirm.IsSignedData(data) {
 		what = "confirm sudo"
 	}
 	return what + "\nfor " + who

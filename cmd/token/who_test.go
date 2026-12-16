@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/nimblescape/nimble/seal"
 )
 
@@ -85,8 +86,12 @@ func TestSignRequest(t *testing.T) {
 	if got := signRequest(req(login), "ssh to swan in iTerm"); !strings.HasPrefix(got, "log in as debian for ssh to swan in iTerm — the key SHA256:") {
 		t.Errorf("login: %q", got)
 	}
-	if got := signRequest(req([]byte("pam_rssh challenge")), "ssh to grizzly for nimble update"); !strings.HasPrefix(got, "confirm sudo for ssh to grizzly for nimble update") {
+	sudo := sudoconfirm.SignedData(make([]byte, 32), "grizzly", "debian")
+	if got := signRequest(req(sudo), "ssh to grizzly for nimble update"); !strings.HasPrefix(got, "confirm sudo for ssh to grizzly for nimble update") {
 		t.Errorf("sudo: %q", got)
+	}
+	if got := signRequest(req([]byte("challenge")), "ssh to grizzly"); !strings.HasPrefix(got, "sign for ssh to grizzly") {
+		t.Errorf("other data through ssh: %q", got)
 	}
 	if got := signRequest(req(login), "git in iTerm"); !strings.HasPrefix(got, "log in as debian for git in iTerm") {
 		t.Errorf("local login: %q", got)

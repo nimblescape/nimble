@@ -361,29 +361,63 @@ func TestDisableNopasswd(t *testing.T) {
 // Debian 13's /etc/pam.d/sudo-i (sudo 1.9.16p2), the PAM file of sudo -i.
 const debianSudoI = "#%PAM-1.0\n\n# Set up user limits from /etc/security/limits.conf.\nsession    required   pam_limits.so\n\n@include common-auth\n@include common-account\n@include common-session"
 
-func TestWithPamRssh(t *testing.T) {
-	out, changed, err := WithPamRssh(debianSudoI, "/etc/security/authorized_keys")
+func TestWithSudoConfirm(t *testing.T) {
+	out, changed, err := WithSudoConfirm(debianSudoI)
 	if err != nil || !changed {
 		t.Fatalf("sudo-i: changed %v, err %v", changed, err)
 	}
-	line := "auth sufficient libpam_rssh.so auth_key_file=/etc/security/authorized_keys/${user}.keys"
-	if PamLine(out, line) != 5 || PamLine(out, "@include common-auth") != 6 {
-		t.Fatalf("pam_rssh must come right before common-auth:\n%s", out)
+	if PamLine(out, SudoConfirmLine) != 5 || PamLine(out, "@include common-auth") != 6 {
+		t.Fatalf("the confirmation must come right before common-auth:\n%s", out)
 	}
-	if p := PamRsshProblem(out); p != "" {
+	if p := SudoConfirmProblem(out); p != "" {
 		t.Errorf("the result has a problem: %s", p)
 	}
-	if again, changed, _ := WithPamRssh(out, "/etc/security/authorized_keys"); changed || again != out {
+	if again, changed, _ := WithSudoConfirm(out); changed || again != out {
 		t.Error("a file with the line must stay as it is")
 	}
-	if _, _, err := WithPamRssh("#%PAM-1.0\nauth required pam_unix.so", "/k"); err == nil {
+	if _, _, err := WithSudoConfirm("#%PAM-1.0\nauth required pam_unix.so"); err == nil {
 		t.Error("a file without @include common-auth must fail")
 	}
-	if PamRsshProblem(debianSudoI) == "" {
-		t.Error("sudo-i without pam_rssh must be a problem")
+	if SudoConfirmProblem(debianSudoI) == "" {
+		t.Error("sudo-i without the confirmation must be a problem")
 	}
-	if PamRsshProblem("@include common-auth\nauth sufficient libpam_rssh.so x") == "" {
-		t.Error("pam_rssh after common-auth must be a problem")
+	if SudoConfirmProblem("@include common-auth\n"+SudoConfirmLine) == "" {
+		t.Error("the confirmation after common-auth must be a problem")
+	}
+}
+
+// A host that nimble set up with pam_rssh: its line goes, the confirmation comes in its place.
+func TestWithSudoConfirmReplacesPamRssh(t *testing.T) {
+	old := "#%PAM-1.0\n\nsession    required   pam_limits.so\n\n# auth sufficient libpam_rssh.so off\n" +
+		"auth sufficient libpam_rssh.so auth_key_file=/etc/security/authorized_keys/${user}.keys\n@include common-auth\n@include common-account"
+	if SudoConfirmProblem(old) == "" {
+		t.Fatal("a file with pam_rssh only must be a problem")
+	}
+	out, changed, err := WithSudoConfirm(old)
+	if err != nil || !changed {
+		t.Fatalf("changed %v, err %v", changed, err)
+	}
+	if PamLine(out, "libpam_rssh.so") >= 0 || !strings.Contains(out, "# auth sufficient libpam_rssh.so off") {
+		t.Fatalf("the active pam_rssh line must go, the comment stays:\n%s", out)
+	}
+	if p := SudoConfirmProblem(out); p != "" {
+		t.Errorf("the result has a problem: %s\n%s", p, out)
+	}
+}
+
+func TestSudoKeys(t *testing.T) {
+	pq := "ssh-mldsa87-p384 AAAApq mac"
+	mldsa44 := "ssh-mldsa44-ed25519 AAAAm44 mac"
+	daily := "ssh-ed25519 AAAAdaily mac"
+	yubikey := "sk-ssh-ed25519@openssh.com AAAAyk backup"
+	if got := SudoKeys([]string{daily, yubikey, pq, mldsa44}); !slices.Equal(got, []string{pq}) {
+		t.Errorf("with an ML-DSA-87 + P-384 key: %q", got)
+	}
+	if got := SudoKeys([]string{daily, mldsa44}); !slices.Equal(got, []string{mldsa44}) {
+		t.Errorf("with an ML-DSA-44 + Ed25519 key: %q", got)
+	}
+	if got := SudoKeys([]string{daily, yubikey, "ecdsa-sha2-nistp256 AAAAp256"}); !slices.Equal(got, []string{daily, yubikey}) {
+		t.Errorf("Ed25519 only: %q", got)
 	}
 }
 

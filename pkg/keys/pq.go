@@ -52,8 +52,8 @@ var postQuantumKinds = map[string]struct {
 // PostQuantum returns the post-quantum keys (ssh-mldsa87-p384 and ssh-mldsa44-ed25519) of the
 // domain's label, from every Mac, and those of the YubiKey backups, which every domain
 // trusts. A file whose key is not of its folder's type is left out. They are not in Trusted:
-// they authorize only the login, they are never the last key of a domain, and pam_rssh
-// (sudo) doesn't get them.
+// they authorize the login and sudo (harden.SudoKeys), but they are never the last key of a
+// domain.
 func PostQuantum(d config.Domain) []Public {
 	var out []Public
 	for _, k := range Repo() {

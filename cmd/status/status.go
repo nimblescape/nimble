@@ -15,6 +15,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/services"
 	"github.com/nimblescape/nimble/pkg/setup"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/spf13/cobra"
 )
 
@@ -126,10 +127,10 @@ func local() error {
 		}
 	}
 	if nimble.IsDebian() {
-		if have := nimble.ReadTrim("/usr/local/share/pam_rssh.version"); have == "" {
-			r.Bad("pam_rssh", "missing — the host isn't hardened yet: nimble init")
+		if nimble.Exists(sudoconfirm.Path) {
+			r.OK("sudo confirmation", sudoconfirm.Path+" (nimble)")
 		} else {
-			r.OK("pam_rssh", nimble.Field(have, 0)+" (shipped with nimble)")
+			r.Bad("sudo confirmation", "missing — the host isn't hardened yet: nimble init")
 		}
 	}
 
