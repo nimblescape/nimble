@@ -33,10 +33,14 @@ curl -fsSL "$base/checksums.txt" -o "$tmp/checksums.txt"
 cd "$tmp"
 grep "  $file\$" checksums.txt >expected || { echo "nimble: $file not in checksums.txt" >&2; exit 1; }
 if command -v sha256sum >/dev/null; then sha256sum -c expected >/dev/null; else shasum -a 256 -c expected >/dev/null; fi
-tar -xzf "$file" nimble
+# a release for Linux also has nimble-sudo-confirm, the program that confirms sudo: it goes next to nimble
+programs=nimble
+if tar -tzf "$file" | grep -qx nimble-sudo-confirm; then programs="nimble nimble-sudo-confirm"; fi
+tar -xzf "$file" $programs
 mkdir -p "$HOME/.local/bin"
-install -m 755 nimble "$HOME/.local/bin/nimble"
-
-echo "nimble $version → ~/.local/bin/nimble"
+for p in $programs; do
+  install -m 755 "$p" "$HOME/.local/bin/$p"
+  echo "$p $version → ~/.local/bin/$p"
+done
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "(~/.local/bin isn't in PATH yet — run it as ~/.local/bin/nimble)" ;; esac
 echo "next: nimble init   (asks whether to create your config repo or clone it)"

@@ -16,6 +16,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/releases"
 	"github.com/nimblescape/nimble/pkg/setup"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 	"github.com/spf13/cobra"
 )
 
@@ -174,21 +175,41 @@ func installRelease() error {
 		if err := nimble.VerifySHA256(tgz, sumFile, want); err != nil {
 			return err
 		}
-		return nimble.Cmd{Name: "tar", Args: []string{"-xzf", tgz, "-C", tmp, "nimble"}}.Do()
+		return nimble.Cmd{Name: "tar", Args: append([]string{"-xzf", tgz, "-C", tmp}, programs()...)}.Do()
 	}); err != nil {
 		return err
 	}
 	exe, _ := os.Executable()
-	data, err := os.ReadFile(filepath.Join(tmp, "nimble"))
+	for _, name := range programs() {
+		dest := filepath.Join(filepath.Dir(exe), name)
+		if name == "nimble" {
+			dest = exe
+		}
+		if err := replace(filepath.Join(tmp, name), dest); err != nil {
+			return err
+		}
+		cli.Say(name + " " + r.Tag + " → " + nimble.Tilde(dest))
+	}
+	return nil
+}
+
+// programs are the programs of a release for this system: nimble, and on Linux the program
+// that confirms sudo, which goes next to nimble (package sudoconfirm).
+func programs() []string {
+	if runtime.GOOS == "linux" {
+		return []string{"nimble", sudoconfirm.Name}
+	}
+	return []string{"nimble"}
+}
+
+// replace puts the file src at dest. A running program keeps its old file.
+func replace(src, dest string) error {
+	data, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(exe+".new", data, 0o755); err != nil {
+	if err := os.WriteFile(dest+".new", data, 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(exe+".new", exe); err != nil {
-		return err
-	}
-	cli.Say("nimble " + r.Tag + " → " + nimble.Tilde(exe))
-	return nil
+	return os.Rename(dest+".new", dest)
 }

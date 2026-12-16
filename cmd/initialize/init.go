@@ -145,7 +145,7 @@ func InitHost(name string) error {
 		cli.Say("key login as " + h.AdminUser() + " works")
 	}
 
-	if err := cli.Wait("send nimble", func() error { return remote.SendBinary(name) }); err != nil {
+	if err := cli.Wait("send nimble", func() error { return remote.SendPrograms(name) }); err != nil {
 		return err
 	}
 	if err := update.SendConfig(name); err != nil { // a host set up before: what was changed there comes back first

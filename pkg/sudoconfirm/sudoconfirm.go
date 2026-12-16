@@ -2,8 +2,10 @@
 // a workstation, so that sudo on a host asks for Touch ID or a touch of a hardware key in
 // place of a password.
 //
-// pam_exec, a module of Linux-PAM, starts nimble under the name Name for every sudo, before
-// the normal password check in sudo's PAM files:
+// The program nimble-sudo-confirm (cmd/nimble-sudo-confirm) runs this package and nothing
+// else. Every nimble release for Linux ships it next to nimble (Beside), and nimble harden
+// copies it to Path. pam_exec, a module of Linux-PAM, starts it for every sudo, before the
+// normal password check in sudo's PAM files:
 //
 //	auth sufficient pam_exec.so quiet quiet_log seteuid type=auth /usr/local/lib/nimble/nimble-sudo-confirm
 //
@@ -47,10 +49,11 @@ import (
 )
 
 const (
-	// Name is the program name that pam_exec starts. nimble runs this package, and nothing
-	// else, when it is started under this name (main.go).
+	// Name is the program that pam_exec starts.
 	Name = "nimble-sudo-confirm"
-	// Path is where harden installs nimble under Name: a root-owned copy.
+	// Package is the Go package of the program in the nimble source.
+	Package = "./cmd/" + Name
+	// Path is where harden installs the program: a root-owned copy.
 	Path = "/usr/local/lib/nimble/" + Name
 	// KeyDir holds the sudo keys: one root-owned file USER.keys for each user.
 	KeyDir = "/etc/security/authorized_keys"
@@ -63,6 +66,12 @@ const (
 	// runLimit ends the program in any case, a little after agentLimit.
 	runLimit = agentLimit + 10*time.Second
 )
+
+// Beside is where a nimble release ships the program: in the same folder as the nimble
+// binary at nimblePath, such as ~/.local/bin or /usr/bin.
+func Beside(nimblePath string) string {
+	return filepath.Join(filepath.Dir(nimblePath), Name)
+}
 
 // Services are the PAM services the program confirms: sudo, and sudo-i for sudo -i on
 // Debian and Ubuntu.

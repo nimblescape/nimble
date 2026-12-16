@@ -16,6 +16,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 )
 
 // KeyLogin reports whether ssh with keys alone works (a fresh connection, no password).
@@ -29,13 +30,21 @@ func KeyLogin(dest string) bool {
 	return hosts.SSH(append(args, "-o", "BatchMode=yes", dest, "true")...).Run() == nil
 }
 
-// built keeps the binary per CPU for this run: nimble update all sends the same one to every host.
-var built = map[string][]byte{}
+// Programs are the programs of a nimble release for Linux, by file name: nimble, and the
+// program that confirms sudo (package sudoconfirm). They go into the same folder.
+var Programs = []string{"nimble", sudoconfirm.Name}
 
-// Build gets nimble for a host's CPU: built from the source checkout (NIMBLE_SRC) during
-// development, otherwise the running version's release binary, checked against the
-// release's checksums.
-func Build(arch string) ([]byte, error) {
+// sources are the Go packages of Programs, in the source checkout.
+var sources = map[string]string{"nimble": ".", sudoconfirm.Name: sudoconfirm.Package}
+
+// built keeps the programs per CPU for this run: nimble update all sends the same ones to
+// every host.
+var built = map[string]map[string][]byte{}
+
+// Build gets the programs (Programs) for a host's CPU, by file name: built from the source
+// checkout (NIMBLE_SRC) during development, otherwise from the running version's release,
+// checked against the release's checksums.
+func Build(arch string) (map[string][]byte, error) {
 	if arch != "amd64" && arch != "arm64" {
 		return nil, fmt.Errorf("the host's CPU is %q (uname -m) — nimble has builds for amd64 and arm64", arch)
 	}
@@ -49,19 +58,24 @@ func Build(arch string) ([]byte, error) {
 	return b, err
 }
 
-func build(arch string) ([]byte, error) {
+func build(arch string) (map[string][]byte, error) {
 	tmp, err := os.MkdirTemp("", "nimble-linux")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	bin := filepath.Join(tmp, "nimble")
 	if src := nimble.SourceDir(); src != "" {
-		if err := (nimble.Cmd{Name: "go", Dir: src, Env: []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + arch},
-			Args: []string{"build", "-trimpath", "-ldflags", "-s -w -X main.version=" + nimble.SourceVersion(), "-o", bin, "."}}).Do(); err != nil {
-			return nil, err
+		for _, name := range Programs {
+			ldflags := "-s -w"
+			if name == "nimble" {
+				ldflags += " -X main.version=" + nimble.SourceVersion()
+			}
+			if err := (nimble.Cmd{Name: "go", Dir: src, Env: []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + arch},
+				Args: []string{"build", "-trimpath", "-ldflags", ldflags, "-o", filepath.Join(tmp, name), sources[name]}}).Do(); err != nil {
+				return nil, err
+			}
 		}
-		return os.ReadFile(bin)
+		return readPrograms(tmp)
 	}
 	if nimble.Version == "dev" || strings.Contains(nimble.Version, "-") {
 		return nil, errors.New("this nimble is a development build and NIMBLE_SRC isn't set — point it at your checkout of nimblescape/nimble")
@@ -74,10 +88,23 @@ func build(arch string) ([]byte, error) {
 	if err := nimble.VerifySHA256(filepath.Join(tmp, asset), filepath.Join(tmp, "checksums.txt"), asset); err != nil {
 		return nil, err
 	}
-	if err := (nimble.Cmd{Name: "tar", Args: []string{"-xzf", filepath.Join(tmp, asset), "-C", tmp, "nimble"}}).Do(); err != nil {
+	if err := (nimble.Cmd{Name: "tar", Args: append([]string{"-xzf", filepath.Join(tmp, asset), "-C", tmp}, Programs...)}).Do(); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(bin)
+	return readPrograms(tmp)
+}
+
+// readPrograms reads the files of Programs from dir.
+func readPrograms(dir string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, name := range Programs {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		out[name] = data
+	}
+	return out, nil
 }
 
 // release downloads files of a nimble release into dir: with gh when it can (it also
@@ -101,14 +128,21 @@ func release(dir, tag string, names ...string) error {
 	return nil
 }
 
-// SendBinary installs nimble (built here for the host's CPU) as ~/.local/bin/nimble there.
-func SendBinary(host string) error {
-	data, err := Build(nimble.GoArch(hosts.Output(host, "uname -m")))
+// SendPrograms installs nimble and the other Programs (built here for the host's CPU) into
+// ~/.local/bin there.
+func SendPrograms(host string) error {
+	programs, err := Build(nimble.GoArch(hosts.Output(host, "uname -m")))
 	if err != nil {
 		return err
 	}
-	return hosts.Run(host, hosts.Opts{Stdin: bytes.NewReader(data)},
-		`mkdir -p ~/.local/bin && cat >~/.local/bin/nimble.new && chmod 755 ~/.local/bin/nimble.new && mv ~/.local/bin/nimble.new ~/.local/bin/nimble`)
+	for _, name := range Programs {
+		dest := "~/.local/bin/" + name
+		if err := hosts.Run(host, hosts.Opts{Stdin: bytes.NewReader(programs[name])},
+			`mkdir -p ~/.local/bin && cat >`+dest+`.new && chmod 755 `+dest+`.new && mv `+dest+`.new `+dest); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Trusted returns the candidate authorized_keys lines for a host: its domain's keys, the
@@ -164,7 +198,7 @@ func Bootstrap(h config.Host) error {
 	defer exec.Command("ssh", ssh("-O", "exit", target)...).Run()
 
 	arch := nimble.GoArch(nimble.Output("ssh", ssh(target, "uname -m")...))
-	bin, err := Build(arch)
+	programs, err := Build(arch)
 	if err != nil {
 		return err
 	}
@@ -177,7 +211,7 @@ func Bootstrap(h config.Host) error {
 		c.Stdin, c.Stderr = bytes.NewReader(data), os.Stderr
 		return c.Run()
 	}
-	if err := upload(bin, "/tmp/nimble-bootstrap"); err != nil {
+	if err := upload(programs["nimble"], "/tmp/nimble-bootstrap"); err != nil {
 		return err
 	}
 	if err := upload([]byte(strings.Join(trusted, "\n")+"\n"), "/tmp/nimble-keys"); err != nil {

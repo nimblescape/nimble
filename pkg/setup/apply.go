@@ -16,6 +16,7 @@ import (
 	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/hosts"
 	"github.com/nimblescape/nimble/pkg/nimble"
+	"github.com/nimblescape/nimble/pkg/sudoconfirm"
 )
 
 // Options tune Apply.
@@ -299,19 +300,33 @@ func hostGitconfig() {
 }
 
 // SelfBuild rebuilds ~/.local/bin/nimble from nimble's source checkout (NIMBLE_SRC, for
-// development); released copies update with nimble upgrade instead.
+// development), and on Linux also the program that confirms sudo next to it (package
+// sudoconfirm); released copies update with nimble upgrade instead.
 func SelfBuild() error {
 	if _, err := exec.LookPath("go"); err != nil || nimble.SourceDir() == "" {
 		return nil
 	}
-	bin := filepath.Join(nimble.Home(), ".local", "bin", "nimble")
-	tmp := bin + ".new"
-	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+	dir := filepath.Join(nimble.Home(), ".local", "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	version := nimble.SourceVersion()
-	err := cli.Wait("build nimble "+version+" from "+nimble.Tilde(nimble.SourceDir()), nimble.Cmd{Name: "go", Dir: nimble.SourceDir(), Env: []string{"CGO_ENABLED=0"},
-		Args: []string{"build", "-trimpath", "-ldflags", "-s -w -X main.version=" + version, "-o", tmp, "."}}.Do)
+	if err := selfBuild(filepath.Join(dir, "nimble"), ".", version, "-s -w -X main.version="+version); err != nil {
+		return err
+	}
+	if Darwin() {
+		return nil
+	}
+	return selfBuild(filepath.Join(dir, sudoconfirm.Name), sudoconfirm.Package, version, "-s -w")
+}
+
+// selfBuild builds the Go package pkg of the source checkout, and puts the result at bin when
+// it differs from the file there.
+func selfBuild(bin, pkg, version, ldflags string) error {
+	tmp := bin + ".new"
+	name := filepath.Base(bin)
+	err := cli.Wait("build "+name+" "+version+" from "+nimble.Tilde(nimble.SourceDir()), nimble.Cmd{Name: "go", Dir: nimble.SourceDir(), Env: []string{"CGO_ENABLED=0"},
+		Args: []string{"build", "-trimpath", "-ldflags", ldflags, "-o", tmp, pkg}}.Do)
 	if err != nil {
 		os.Remove(tmp)
 		return err
@@ -321,10 +336,10 @@ func SelfBuild() error {
 	if bytes.Equal(old, built) {
 		return os.Remove(tmp)
 	}
-	if err := os.Rename(tmp, bin); err != nil { // the running binary keeps its inode
+	if err := os.Rename(tmp, bin); err != nil { // a running program keeps its inode
 		return err
 	}
-	cli.Say("~/.local/bin/nimble → " + version)
+	cli.Say(nimble.Tilde(bin) + " → " + version)
 	return nil
 }
 

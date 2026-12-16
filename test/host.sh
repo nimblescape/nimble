@@ -22,6 +22,7 @@ trap '[ -n "${KEEP:-}" ] || [ -z "$name" ] || docker stop "$name" >/dev/null 2>&
 platform=${PLATFORM:-linux/$(docker version --format '{{.Server.Arch}}')}
 arch=${platform#linux/}
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X main.version=host-test" -o "$work/nimble" .
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$work/nimble-sudo-confirm" ./cmd/nimble-sudo-confirm
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/agent" ./test/agent
 ssh-keygen -q -t ed25519 -N "" -C host-test -f "$work/key"
 
@@ -55,6 +56,7 @@ for image in "${images[@]}"; do
   root 'id debian >/dev/null 2>&1 || useradd -m -s /bin/bash debian; echo "debian:host-test-password" | chpasswd; usermod -aG sudo debian; useradd -m -s /bin/bash other; usermod -aG sudo other; mkdir -p -m 755 /run/sshd; chmod 755 /run/sshd; ssh-keygen -A >/dev/null'
   root 'mkdir -p /home/debian/.local/bin /home/debian/.nimble'
   docker cp "$work/nimble" "$name":/home/debian/.local/bin/nimble
+  docker cp "$work/nimble-sudo-confirm" "$name":/home/debian/.local/bin/nimble-sudo-confirm
   docker cp "$snap/." "$name":/home/debian/.nimble/
   docker cp "$work/key" "$name":/home/debian/key
   docker cp "$work/agent" "$name":/home/debian/agent
@@ -77,12 +79,18 @@ for image in "${images[@]}"; do
   # 1. apply as the admin, then the full hardening as root — nothing is built on the host
   user "$n apply --as devbox" >"$work/apply.log" 2>&1 || { cat "$work/apply.log"; fail "apply"; }
   ok "apply"
+  # without nimble-sudo-confirm next to nimble, harden stops before it changes sudo
+  root 'mv /home/debian/.local/bin/nimble-sudo-confirm /root/; /home/debian/.local/bin/nimble harden --user debian --as devbox >/root/missing.log 2>&1; rc=$?
+    mv /root/nimble-sudo-confirm /home/debian/.local/bin/
+    [ $rc != 0 ] && grep -q "nimble-sudo-confirm is missing" /root/missing.log && ! grep -q nimble-sudo-confirm /etc/pam.d/sudo && [ ! -e /usr/local/lib/nimble ]' ||
+    { root 'cat /root/missing.log'; fail "harden without nimble-sudo-confirm next to nimble"; }
+  ok "harden stops without nimble-sudo-confirm"
   root '/home/debian/.local/bin/nimble harden --user debian --as devbox' >"$work/harden.log" 2>&1 || { cat "$work/harden.log"; fail "harden"; }
   grep -q "All good." "$work/harden.log" || { cat "$work/harden.log"; fail "the audit found problems"; }
-  # nothing installed or built: pam_exec is part of Linux-PAM, nimble-sudo-confirm is nimble
+  # nothing installed or built: pam_exec is part of Linux-PAM, nimble-sudo-confirm comes with nimble
   if grep -q "apt install\|build " "$work/harden.log"; then cat "$work/harden.log"; fail "harden installed or built something"; fi
-  root 'test "$(stat -c %u:%a /usr/local/lib/nimble/nimble-sudo-confirm)" = 0:755 && cmp -s /usr/local/lib/nimble/nimble-sudo-confirm /home/debian/.local/bin/nimble' ||
-    fail "nimble-sudo-confirm is not a root-owned copy of nimble"
+  root 'test "$(stat -c %u:%a /usr/local/lib/nimble/nimble-sudo-confirm)" = 0:755 && cmp -s /usr/local/lib/nimble/nimble-sudo-confirm /home/debian/.local/bin/nimble-sudo-confirm' ||
+    fail "nimble-sudo-confirm is not a root-owned copy of the program next to nimble"
   ok "harden: the audit passes, nothing installed or built"
   root 'test -f /etc/ssh/sshd_config.d/10-nimble.conf && grep -q "nimble keys" /home/debian/.ssh/authorized_keys && test -f /etc/security/authorized_keys/debian.keys' || fail "a hardening file is missing"
   # the line in every PAM file of sudo (sudo -i has its own on Debian and Ubuntu), before the password
