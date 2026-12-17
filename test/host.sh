@@ -53,7 +53,7 @@ for image in "${images[@]}"; do
   # needs this capability of root (a normal host's root has it, Docker leaves it out)
   test/pull.sh "$platform" "$image"
   docker run -d --rm --cap-add SYS_PTRACE --platform "$platform" --name "$name" "$image" sleep 3600 >/dev/null
-  root 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo openssh-server openssh-client git ca-certificates >/dev/null 2>&1' || fail "apt"
+  test/apt.sh "$name" sudo openssh-server openssh-client git ca-certificates || fail "apt"
   root 'id debian >/dev/null 2>&1 || useradd -m -s /bin/bash debian; echo "debian:host-test-password" | chpasswd; usermod -aG sudo debian; useradd -m -s /bin/bash other; usermod -aG sudo other; mkdir -p -m 755 /run/sshd; chmod 755 /run/sshd; ssh-keygen -A >/dev/null'
   root 'mkdir -p /home/debian/.local/bin /home/debian/.nimble'
   docker cp "$work/nimble" "$name":/home/debian/.local/bin/nimble

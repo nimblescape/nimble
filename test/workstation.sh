@@ -39,7 +39,7 @@ for image in "${images[@]}"; do
   test/pull.sh "$platform" "$image"
   docker run -d --rm --cap-add SYS_PTRACE --platform "$platform" --hostname ws --name "$name" "$image" sleep 3600 >/dev/null
   # a fresh install: sudo and an ssh server, nothing of nimble's
-  root 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo openssh-server >/dev/null 2>&1' || fail "apt"
+  test/apt.sh "$name" sudo openssh-server || fail "apt"
   root 'useradd -m -s /bin/bash dev && echo "dev:workstation-test-password" | chpasswd && usermod -aG sudo dev && mkdir -p -m 755 /run/sshd && chmod 755 /run/sshd && ssh-keygen -A >/dev/null'
   # until it is hardened, sudo doesn't ask (the test has no terminal to type a password in)
   root 'echo "dev ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/90-test && chmod 440 /etc/sudoers.d/90-test'

@@ -32,7 +32,7 @@ for image in "${images[@]}"; do
   echo "=== $image ($platform)"
   test/pull.sh "$platform" "$image"
   docker run -d --rm --platform "$platform" --name "$name" "$image" sleep 600 >/dev/null
-  docker exec "$name" sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends pcscd vsmartcard-vpcd >/dev/null 2>&1' ||
+  test/apt.sh "$name" pcscd vsmartcard-vpcd ||
     { echo "FAIL ($image): apt" >&2; exit 1; }
   docker exec "$name" sh -c 'echo "pcscd $(dpkg-query -W -f "\${Version}" pcscd)"; mkdir -p /run/pcscd; pcscd --disable-polkit >/dev/null 2>&1 || pcscd'
   docker cp "$work/pcsc.test" "$name":/pcsc.test

@@ -197,11 +197,7 @@ func aptUpgrade(pkgs ...string) error {
 	if len(have) == 0 {
 		return nil
 	}
-	if err := nimble.AsRoot(nimble.Cmd{Name: "apt-get", Args: []string{"update", "-qq"}, Quiet: true}); err != nil {
-		return err
-	}
-	return nimble.AsRoot(nimble.Cmd{Name: "apt-get", Args: append([]string{"install", "-y", "-qq", "--only-upgrade"}, have...),
-		Env: []string{"DEBIAN_FRONTEND=noninteractive"}, Quiet: true})
+	return nimble.AptGetInstall(append([]string{"--only-upgrade"}, have...)...)
 }
 
 // updateWith picks the macOS or the Debian update.
