@@ -32,6 +32,8 @@ type Cmd struct {
 	Dir   string    // working directory
 	Quiet bool      // discard stdout (stderr stays visible)
 	Stdin io.Reader // default: the terminal
+	// ErrCopy, if set, also gets everything that the command writes to stderr.
+	ErrCopy io.Writer
 }
 
 // Do runs the command. Under a Wait its output first stops the spinner.
@@ -45,6 +47,9 @@ func (c Cmd) Do() error {
 	}
 	if c.Quiet {
 		cmd.Stdout = io.Discard
+	}
+	if c.ErrCopy != nil {
+		cmd.Stderr = io.MultiWriter(cmd.Stderr, c.ErrCopy)
 	}
 	if err := cli.Exec(cmd); err != nil {
 		return fmt.Errorf("%s %s: %w", c.Name, strings.Join(c.Args, " "), err)
@@ -139,12 +144,46 @@ func AptInstall(pkgs ...string) ([]string, error) {
 		return nil, nil
 	}
 	return missing, cli.Wait("apt install "+strings.Join(missing, " "), func() error {
-		if err := AsRoot(Cmd{Name: "apt-get", Args: []string{"update", "-qq"}, Quiet: true}); err != nil {
+		return AptGetInstall(append([]string{"--no-install-recommends"}, missing...)...)
+	})
+}
+
+// AptGetInstall runs apt-get update and then apt-get install -y -qq with the given arguments,
+// as root. When apt-get could not fetch a file, it runs both again after each of aptWaits.
+func AptGetInstall(args ...string) error {
+	return aptRetry(aptWaits, time.Sleep, func(stderr io.Writer) error {
+		if err := AsRoot(Cmd{Name: "apt-get", Args: []string{"update", "-qq"}, Quiet: true, ErrCopy: stderr}); err != nil {
 			return err
 		}
-		args := append([]string{"install", "-y", "-qq", "--no-install-recommends"}, missing...)
-		return AsRoot(Cmd{Name: "apt-get", Args: args, Env: []string{"DEBIAN_FRONTEND=noninteractive"}, Quiet: true})
+		return AsRoot(Cmd{Name: "apt-get", Args: append([]string{"install", "-y", "-qq"}, args...),
+			Env: []string{"DEBIAN_FRONTEND=noninteractive"}, Quiet: true, ErrCopy: stderr})
 	})
+}
+
+// aptWaits are the waits before AptGetInstall tries again. A Debian or Ubuntu mirror can
+// answer 404 Not Found for a package file that its index already names, while the mirror
+// still syncs. A new apt-get update and a later try then get the file.
+var aptWaits = []time.Duration{30 * time.Second, 90 * time.Second}
+
+// aptRetry runs run, and runs it again after each wait while it fails and its stderr shows
+// that apt-get could not fetch a file. It returns the error of the last run.
+func aptRetry(waits []time.Duration, sleep func(time.Duration), run func(stderr io.Writer) error) error {
+	for try := 0; ; try++ {
+		var stderr strings.Builder
+		err := run(&stderr)
+		if err == nil || try == len(waits) || !aptFetchFailed(stderr.String()) {
+			return err
+		}
+		cli.Warn(fmt.Sprintf("apt-get could not fetch a file from the mirror; apt-get update and try %d of %d in %s",
+			try+2, len(waits)+1, waits[try]))
+		sleep(waits[try])
+	}
+}
+
+// aptFetchFailed reports whether the stderr of apt-get shows that a file could not be
+// fetched, such as a 404 Not Found from a mirror that still syncs.
+func aptFetchFailed(stderr string) bool {
+	return strings.Contains(stderr, "Failed to fetch") || strings.Contains(stderr, "Unable to fetch")
 }
 
 // GoArch maps `uname -m` to Go's architecture names.
