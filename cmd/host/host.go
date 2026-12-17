@@ -582,6 +582,9 @@ func merged(c *config.Config, h config.Host, head string) (string, error) {
 		if len(h.SudoAllowed) > 0 {
 			line("sudoAllowed: ["+strings.Join(h.SudoAllowed, ", ")+"]", "")
 		}
+		if len(h.LoginKeysAllowed) > 0 {
+			line("loginKeysAllowed: ["+strings.Join(h.LoginKeysAllowed, ", ")+"]", "")
+		}
 		if len(h.Services) > 0 {
 			b.WriteString("services:\n")
 			for _, s := range h.Services {
