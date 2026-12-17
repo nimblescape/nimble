@@ -36,6 +36,7 @@ for image in "${images[@]}"; do
   echo "=== $image ($platform)"
   # SYS_PTRACE: nimble-sudo-confirm reads the environment of sudo, a setuid process, which
   # needs this capability of root (a normal host's root has it, Docker leaves it out)
+  test/pull.sh "$platform" "$image"
   docker run -d --rm --cap-add SYS_PTRACE --platform "$platform" --hostname ws --name "$name" "$image" sleep 3600 >/dev/null
   # a fresh install: sudo and an ssh server, nothing of nimble's
   root 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo openssh-server >/dev/null 2>&1' || fail "apt"
