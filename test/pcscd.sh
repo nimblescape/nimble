@@ -30,6 +30,7 @@ done
 for image in "${images[@]}"; do
   name=nimble-pcscd-test-$(printf '%s-%s' "$image" "$arch" | tr -c 'a-zA-Z0-9' '-')
   echo "=== $image ($platform)"
+  test/pull.sh "$platform" "$image"
   docker run -d --rm --platform "$platform" --name "$name" "$image" sleep 600 >/dev/null
   docker exec "$name" sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends pcscd vsmartcard-vpcd >/dev/null 2>&1' ||
     { echo "FAIL ($image): apt" >&2; exit 1; }
