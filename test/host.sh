@@ -207,7 +207,29 @@ for image in "${images[@]}"; do
   grep -q "changed here" "$work/status.log" || { cat "$work/status.log"; fail "status doesn't mark it"; }
   ok "only the host's own file changes on the host, noted for the workstation"
 
-  # 7. what nimble-sudo-confirm refuses, last because it changes the hardening
+  # 7. login keys that nimble doesn't manage: a line outside its block and authorized_keys2.
+  # Without a terminal, harden lists them, keeps them and the audit fails. loginKeysAllowed
+  # keeps one on purpose; on a terminal, a yes removes the other one, with a backup.
+  root 'ssh-keygen -q -t ed25519 -N "" -C extra-a -f /root/extra-a && ssh-keygen -q -t ed25519 -N "" -C extra-b -f /root/extra-b &&
+    cat /root/extra-a.pub >>/home/debian/.ssh/authorized_keys && cp /root/extra-b.pub /home/debian/.ssh/authorized_keys2 &&
+    chown debian:debian /home/debian/.ssh/authorized_keys2' || fail "the extra login keys"
+  harden='/home/debian/.local/bin/nimble harden --user debian --as devbox'
+  root "$harden" </dev/null >"$work/other.log" 2>&1 && { cat "$work/other.log"; fail "the audit passed with keys outside nimble's block"; }
+  grep -q "2 login key(s) of debian that nimble doesn't manage" "$work/other.log" && grep -q "login keys.*2 key(s) of debian" "$work/other.log" ||
+    { cat "$work/other.log"; fail "harden didn't list the keys outside its block"; }
+  grep -q "AAAA" "$work/other.log" && { cat "$work/other.log"; fail "harden printed key data"; }
+  root 'grep -q extra-a /home/debian/.ssh/authorized_keys && grep -q extra-b /home/debian/.ssh/authorized_keys2' || fail "harden removed keys without a terminal"
+  fp=$(root 'ssh-keygen -lf /root/extra-a.pub' | awk '{ print $2 }')
+  user "printf 'loginKeysAllowed:\n  - %s\n' '$fp' >>~/.nimble/hosts/devbox.yaml"
+  { sleep 5; printf 'y\r'; sleep 10; } | docker exec -i "$name" script -qec "$harden" /dev/null >"$work/other.log" 2>&1 ||
+    { cat "$work/other.log"; fail "harden on a terminal, with a yes"; }
+  grep -q "All good." "$work/other.log" && grep -q "1 allowed by the host file" "$work/other.log" || { cat "$work/other.log"; fail "the audit after the removal"; }
+  root 'grep -q extra-a /home/debian/.ssh/authorized_keys && grep -q "nimble keys" /home/debian/.ssh/authorized_keys && test ! -e /home/debian/.ssh/authorized_keys2 &&
+    grep -q extra-b /var/backups/nimble/home_debian_.ssh_authorized_keys2.*' || fail "the allowed key, nimble's block, authorized_keys2 and its backup"
+  pq 'sudo -k; sudo true </dev/null' || fail "sudo after the removal"
+  ok "login keys outside nimble's block: listed, kept without a terminal, removed after a yes, loginKeysAllowed kept"
+
+  # 8. what nimble-sudo-confirm refuses, last because it changes the hardening
   # a sudo key line with options (from="…" and the like): nimble-sudo-confirm can't keep them
   root 'cp -p /etc/security/authorized_keys/debian.keys /tmp/debian.keys && sed -i "s/^ssh-/from=\"127.0.0.1\" ssh-/" /etc/security/authorized_keys/debian.keys'
   pq 'sudo -k; sudo true </dev/null 2>/dev/null' && fail "sudo with a key line that has options"

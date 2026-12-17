@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nimblescape/nimble/cli"
 	"github.com/nimblescape/nimble/pkg/config"
@@ -91,6 +93,9 @@ func Run(userName, as string) error {
 	if err := authorizedKeys(u, login); err != nil {
 		return err
 	}
+	if err := otherKeys(u, h.LoginKeysAllowed); err != nil { // and only them, if the user agrees
+		return err
+	}
 	if err := sudoConfirm(); err != nil { // 2. the program that confirms sudo, before anything else changes
 		return err
 	}
@@ -99,7 +104,7 @@ func Run(userName, as string) error {
 		if err := sudoKeys(userName, sudoKeyLines); err != nil {
 			return err
 		}
-		return report(AuditLevel(userName, nil, level, ""))
+		return report(Audit(userName, h))
 	}
 	allowed := h.SudoAllowed
 	if err := sudo(userName, sudoKeyLines, allowed); err != nil { // 3. sudo via a hardware key, only this user (and sudoAllowed)
@@ -117,7 +122,7 @@ func Run(userName, as string) error {
 	if err := rootKeys(); err != nil { // 6. root's authorized_keys, unused from here on
 		return err
 	}
-	return report(AuditLevel(userName, allowed, "full", h.FQDN)) // 7. check the effective config, whatever wrote it
+	return report(Audit(userName, h)) // 7. check the effective config, whatever wrote it
 }
 
 // postQuantum returns the authorized_keys lines of the domain's post-quantum keys
@@ -199,11 +204,11 @@ func Check(userName, as string) error {
 	if u, err := user.Lookup(userName); err == nil {
 		os.Setenv("NIMBLE_HOME", filepath.Join(u.HomeDir, ".nimble")) // the admin's config: its host file
 	}
-	level, allowed, fqdn := "full", []string(nil), ""
-	if h, _, err := thisHost(as); err == nil {
-		level, allowed, fqdn = h.HardenLevel(), h.SudoAllowed, h.FQDN
+	h, _, err := thisHost(as)
+	if err != nil {
+		h = config.Host{} // no host file: the full hardening, nothing allowed besides it
 	}
-	return report(AuditLevel(userName, allowed, level, fqdn))
+	return report(Audit(userName, h))
 }
 
 // Ready reports whether this machine can be hardened: it has a host file and its domain
@@ -268,6 +273,9 @@ func inGroup(userName, group string) bool {
 	return false
 }
 
+// blockRE matches nimble's block of keys in an authorized_keys file, with its end of line.
+var blockRE = regexp.MustCompile(`(?s)` + regexp.QuoteMeta(blockBegin) + `.*?` + regexp.QuoteMeta(blockEnd) + `\n?`)
+
 // ManagedBlock replaces (or appends) nimble's block of keys in an authorized_keys file.
 // Lines outside the block that authorize one of the same keys (e.g. added by hand
 // before nimble) are dropped, so each key is listed once; other lines stay untouched.
@@ -276,8 +284,7 @@ func ManagedBlock(current string, keys []string) string {
 	for _, k := range keys {
 		managed[keyID(k)] = true
 	}
-	re := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(blockBegin) + `.*?` + regexp.QuoteMeta(blockEnd) + `\n?`)
-	rest := re.ReplaceAllLiteralString(current, "")
+	rest := blockRE.ReplaceAllLiteralString(current, "")
 	var kept []string
 	for _, l := range strings.Split(strings.TrimRight(rest, "\n"), "\n") {
 		if l != "" && !managed[keyID(l)] {
@@ -320,6 +327,161 @@ func authorizedKeys(u *user.User, keys []string) error {
 	}
 	cli.Say(fmt.Sprintf("authorize %d key(s) for %s", len(keys), u.Username))
 	return userPath(path, []byte(want), 0o600, uid, gid)
+}
+
+// otherKeys offers to remove the login keys of the user that nimble doesn't manage: the
+// lines of ~/.ssh/authorized_keys outside nimble's block (put there by hand or by ssh-copy-id,
+// such as a key that was renewed since), and ~/.ssh/authorized_keys2, which sshd reads too.
+// Then the user logs in only with nimble's keys, the highest standard the host takes. The
+// question defaults to no: a key that the user still needs, from a machine nimble doesn't
+// know, must not go without a word. Without a terminal, or declined, the keys stay and the
+// audit reports them. A key whose fingerprint the host file allows (loginKeysAllowed)
+// stays without a question.
+func otherKeys(u *user.User, allowed []string) error {
+	ask := func() bool {
+		return cli.Interactive() && cli.Confirm("Remove them? (a backup goes to /var/backups/nimble)", false)
+	}
+	return removeOtherKeys(u, allowed, "/var/backups/nimble", time.Now(), ask)
+}
+
+// removeOtherKeys removes the keys of OtherKeys that allowed doesn't name if the user
+// agrees, after a backup of each changed file in backups, named with the time now (an
+// earlier backup is never overwritten).
+func removeOtherKeys(u *user.User, allowed []string, backups string, now time.Time, ask func() bool) error {
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	path, path2 := LoginKeyFiles(u.HomeDir)
+	cur, err := readUserFile(path)
+	if err != nil {
+		return err
+	}
+	cur2, err := readUserFile(path2)
+	if err != nil {
+		return err
+	}
+	want, others := Prune(string(cur), allowed)
+	want2, others2 := Prune(string(cur2), allowed)
+	n := len(others) + len(others2)
+	if n == 0 {
+		return nil
+	}
+	if OnlyBlock(string(cur)) == "" { // authorizedKeys writes it first: never leave the user with no key
+		return fmt.Errorf("%s has no block of nimble's keys", path)
+	}
+	cli.Warn(fmt.Sprintf("%d login key(s) of %s that nimble doesn't manage (the host file's loginKeysAllowed keeps a key on purpose):", n, u.Username))
+	for _, l := range others {
+		cli.Say("  " + DescribeKey(l) + " (" + path + ")")
+	}
+	for _, l := range others2 {
+		cli.Say("  " + DescribeKey(l) + " (" + path2 + ")")
+	}
+	if !ask() {
+		return nil
+	}
+	if err := os.MkdirAll(backups, 0o700); err != nil {
+		return err
+	}
+	stamp := "." + now.Format("20060102-150405")
+	if len(others) > 0 {
+		if err := os.WriteFile(backupPath(path, backups)+stamp, cur, 0o600); err != nil {
+			return err
+		}
+		if err := userPath(path, []byte(want), 0o600, uid, gid); err != nil {
+			return err
+		}
+	}
+	if len(others2) > 0 {
+		if err := os.WriteFile(backupPath(path2, backups)+stamp, cur2, 0o600); err != nil {
+			return err
+		}
+		if len(KeyLines(want2)) == 0 {
+			err = os.Remove(path2)
+		} else {
+			err = userPath(path2, []byte(want2), 0o600, uid, gid)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	cli.Say(fmt.Sprintf("removed %d key(s) (backup: %s/*%s)", n, backups, stamp))
+	return nil
+}
+
+// LoginKeyFiles are the files of home that sshd takes login keys from by default:
+// authorized_keys, which holds nimble's block, and authorized_keys2.
+func LoginKeyFiles(home string) (string, string) {
+	dir := filepath.Join(home, ".ssh")
+	return filepath.Join(dir, "authorized_keys"), filepath.Join(dir, "authorized_keys2")
+}
+
+// readUserFile reads a file in a user's home as root without following a symlink: the user
+// owns the folder, so a link there could point root at any file. A missing file is nil.
+func readUserFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w (nimble doesn't read through a symlink there)", err)
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 1<<20))
+}
+
+// KeyLines returns the lines of an authorized_keys file that sshd may take as keys: every
+// line that is not empty and no comment.
+func KeyLines(content string) []string {
+	var out []string
+	for _, l := range strings.Split(content, "\n") {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// Prune removes the key lines of an authorized_keys file that nimble doesn't manage: those
+// outside nimble's block whose fingerprint allowed doesn't name. It returns the content that
+// stays (the allowed keys and the comments, then nimble's block) and the lines it removed.
+func Prune(content string, allowed []string) (string, []string) {
+	block := OnlyBlock(content)
+	var kept, removed []string
+	for _, l := range strings.Split(blockRE.ReplaceAllLiteralString(content, ""), "\n") {
+		switch {
+		case strings.TrimSpace(l) == "":
+		case len(KeyLines(l)) > 0 && !slices.Contains(allowed, keys.Fingerprint(keyID(l))):
+			removed = append(removed, l)
+		default:
+			kept = append(kept, l)
+		}
+	}
+	if len(kept) == 0 {
+		return block, removed
+	}
+	return strings.Join(kept, "\n") + "\n" + block, removed
+}
+
+// OnlyBlock returns nimble's block of an authorized_keys file without the lines around it
+// ("" if it has none).
+func OnlyBlock(content string) string {
+	return blockRE.FindString(content)
+}
+
+// DescribeKey names the key of an authorized_keys line without its key data: the type, the
+// SHA-256 fingerprint as ssh-keygen -l prints it, and the comment.
+func DescribeKey(line string) string {
+	id := keyID(line)
+	f := strings.Fields(line)
+	for i := 0; id != "" && i+1 < len(f); i++ {
+		if f[i]+" "+f[i+1] == id {
+			desc := f[i] + " " + keys.Fingerprint(id)
+			if comment := strings.Join(f[i+2:], " "); comment != "" {
+				desc += " " + comment
+			}
+			return desc
+		}
+	}
+	return "a line with no key of a known type"
 }
 
 // userPath writes a file (data != nil) or only sets the owner and mode of a file or folder

@@ -182,6 +182,10 @@ type Host struct {
 	// SudoAllowed: accounts besides the admin user that may sudo on purpose (e.g. a service
 	// account with passwordless sudo); harden leaves them and their sudo rules alone.
 	SudoAllowed []string `yaml:"sudoAllowed,omitempty"`
+	// LoginKeysAllowed: the SHA-256 fingerprints (SHA256:…, as ssh-keygen -l prints them) of
+	// login keys of the admin that are not nimble's and stay on purpose, such as the key
+	// another host logs in with; harden leaves them and the audit accepts them.
+	LoginKeysAllowed []string `yaml:"loginKeysAllowed,omitempty"`
 	// Harden: full (default: root locked, keys only, only the admin may sudo, with a hardware
 	// key) or sudo (for hosts others administer: only the admin's own login keys and sudo
 	// confirmed with a hardware key).

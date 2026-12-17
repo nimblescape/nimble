@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -14,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nimblescape/nimble/pkg/config"
 	"github.com/nimblescape/nimble/pkg/keys"
 	"github.com/nimblescape/nimble/pkg/nimble"
 	"github.com/nimblescape/nimble/pkg/sudoconfirm"
@@ -26,22 +29,23 @@ type Finding struct {
 }
 
 // Audit checks that the host really is hardened — the effective configuration, not just the
-// files nimble wrote: sshd's resolved settings (sshd -T, Match blocks included), every
-// account's sudo rights as sudo itself evaluates them (sudo -l), the PAM stack, the accounts
-// and the sudo key file. Something else (cloud-init, an image's defaults, a package, a hand
-// edit) may have overridden nimble's files. Needs root.
-func Audit(admin string, allowed []string) []Finding { return AuditLevel(admin, allowed, "full", "") }
-
-// AuditLevel audits a host hardened at level: "full", or "sudo" (only the sudo part:
-// PAM, the sudo keys, no NOPASSWD rule for the admin). fqdn is the host's full name: when a
-// CA in keys/hostca vouches for it, the audit checks the host certificate sshd offers.
-func AuditLevel(admin string, allowed []string, level, fqdn string) []Finding {
+// files nimble wrote: sshd's resolved settings (sshd -T, Match blocks included), the admin's
+// login keys, every account's sudo rights as sudo itself evaluates them (sudo -l), the PAM
+// stack, the accounts and the sudo key file. Something else (cloud-init, an image's defaults,
+// a package, a hand edit) may have overridden nimble's files. h is the host file: its
+// hardening level ("full", or "sudo": only the admin's login keys and the sudo part: PAM, the
+// sudo keys, no NOPASSWD rule for the admin), sudoAllowed, loginKeysAllowed, and the full
+// name: when a CA in keys/hostca vouches for it, the audit checks the host certificate sshd
+// offers. Needs root.
+func Audit(admin string, h config.Host) []Finding {
+	allowed, fqdn := h.SudoAllowed, h.FQDN
 	var f []Finding
 	add := func(ok bool, name, detail string) { f = append(f, Finding{ok, name, detail}) }
-	if level == "sudo" {
+	if h.HardenLevel() == "sudo" {
 		if strings.Contains(nimble.OutputC("sudo", "-l", "-U", admin), "NOPASSWD") {
 			add(false, "sudo ("+admin+")", "a NOPASSWD rule skips authentication: "+nopasswdFiles())
 		}
+		f = append(f, loginKeysFinding(admin, h.LoginKeysAllowed))
 		return append(f, sudoAudit(admin)...)
 	}
 
@@ -117,6 +121,7 @@ func AuditLevel(admin string, allowed []string, level, fqdn string) []Finding {
 	if nimble.Exists("/root/.ssh/authorized_keys") {
 		add(false, "root authorized_keys", "/root/.ssh/authorized_keys exists — unused while root can't log in, but remove it (nimble harden offers to)")
 	}
+	f = append(f, loginKeysFinding(admin, h.LoginKeysAllowed))
 
 	// sudo, as sudo itself evaluates the rules (all of sudoers, its includes, groups)
 	var others []string
@@ -439,6 +444,46 @@ func nopasswdFiles() string {
 		return "see sudo -l"
 	}
 	return strings.Join(hits, "; ")
+}
+
+// loginKeysFinding checks that the admin logs in only with nimble's keys (OtherKeysFinding).
+func loginKeysFinding(admin string, allowed []string) Finding {
+	u, err := user.Lookup(admin)
+	if err != nil {
+		return Finding{false, "login keys", "user " + admin + ": " + err.Error()}
+	}
+	return OtherKeysFinding(admin, u.HomeDir, allowed)
+}
+
+// OtherKeysFinding reports the login keys of the user name in home that nimble doesn't
+// manage and allowed (the host file's loginKeysAllowed) doesn't name: lines of
+// ~/.ssh/authorized_keys outside nimble's block, and of ~/.ssh/authorized_keys2.
+func OtherKeysFinding(name, home string, allowed []string) Finding {
+	path, path2 := LoginKeyFiles(home)
+	var where []string
+	n, kept := 0, 0
+	for _, p := range []string{path, path2} {
+		cur, err := readUserFile(p)
+		if err != nil {
+			return Finding{false, "login keys", err.Error()}
+		}
+		_, others := Prune(string(cur), nil)
+		_, removed := Prune(string(cur), allowed)
+		kept += len(others) - len(removed)
+		if len(removed) > 0 {
+			n += len(removed)
+			where = append(where, p)
+		}
+	}
+	if n > 0 {
+		return Finding{false, "login keys", fmt.Sprintf("%d key(s) of %s that nimble doesn't manage (%s) — nimble harden lists them and offers to remove them; loginKeysAllowed in the host file keeps one on purpose",
+			n, name, strings.Join(where, ", "))}
+	}
+	detail := "only nimble's keys for " + name
+	if kept > 0 {
+		detail += fmt.Sprintf(", and %d allowed by the host file (loginKeysAllowed)", kept)
+	}
+	return Finding{true, "login keys", detail}
 }
 
 // sudoAudit checks the sudo part: the hardware key first in sudo's PAM files, nothing
